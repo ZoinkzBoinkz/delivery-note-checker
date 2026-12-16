@@ -18,7 +18,7 @@ button.ghost { background: #fff; color: #1f4e78; border: 1px solid #1f4e78; }
 #barFill { height: 100%; width: 0; background: #1f4e78; transition: width .2s; }
 #status { color: #5b6b7c; }
 .actions { display: flex; gap: 10px; margin: 18px 0 8px; }
-#summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; margin: 12px 0 8px; }
+#summary { display: grid; align-items: start; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; margin: 12px 0 8px; }
 .card { background: #fff; border-radius: 10px; padding: 12px 14px; border-left: 5px solid #9fb3c8; }
 .card.ok { border-color: #2e8b57; } .card.bad { border-color: #c00000; } .card.warn { border-color: #e0a800; }
 .card h3 { margin: 0 0 4px; font-size: 13px; text-transform: uppercase; letter-spacing: .03em; color: #5b6b7c; }

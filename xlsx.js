@@ -28,128 +28,174 @@ export function barcodeFormat(ean) {
   return ean ? 'CODE128' : null;
 }
 
+const BOLD = { bold: true };
+const THIN = { style: 'thin', color: { argb: 'FFBFBFBF' } };
+const PAGE = { paperSize: 9, orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0, margins: { left: 0.4, right: 0.4, top: 0.5, bottom: 0.5, header: 0.2, footer: 0.2 } };
+
+// Customer order number(s) as Code128 in row 4 (up to 3 side by side, more go to extra rows)
+function orderBarcodes(wb, ws, orderNos, firstRow) {
+  const slots = [1, 4, 6];
+  let row = firstRow;
+  orderNos.forEach((o, i) => {
+    if (i && i % slots.length === 0) row += 2;
+    const col = slots[i % slots.length];
+    ws.getCell(row + 1, col + 1).value = o; ws.getCell(row + 1, col + 1).font = { size: 9, color: { argb: 'FF7F7F7F' } };
+    const id = wb.addImage({ base64: barcodePng(o, 'CODE128'), extension: 'png' });
+    ws.getRow(row).height = 45;
+    ws.addImage(id, { tl: { col, row: row - 1 }, ext: { width: 2476080 * PX_PER_EMU, height: 523440 * PX_PER_EMU }, editAs: 'oneCell' });
+  });
+  return row + (orderNos.length > 1 ? 2 : 1);
+}
+
+function header(ws, rowNo, cols) {
+  const hr = ws.getRow(rowNo);
+  hr.values = cols.map(c => c.title); hr.height = 21.75;
+  hr.eachCell(c => {
+    c.font = { bold: true, color: { argb: 'FFFFFFFF' } };
+    c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1F4E78' } };
+    c.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
+  });
+}
+
+// Writes the comparison block (missing / short / over / not ordered) from row r; returns next free row
+function comparisonBlock(ws, r, { po, rec, multiPO, multiNote }) {
+  const line = (text, opts = {}) => { const c = ws.getCell(r, 2); c.value = text; c.font = { bold: !!opts.bold, color: opts.color ? { argb: opts.color } : undefined }; r++; return ws.getRow(r - 1); };
+  const put = (row, l, qty) => {
+    row.getCell(3).value = l.ean; row.getCell(3).numFmt = '@'; row.getCell(4).value = qty;
+    row.getCell(6).value = l.rea; row.getCell(7).value = multiPO ? l.orderNo : l.code; row.getCell(8).value = l.supplierCode;
+  };
+  for (const o of rec.perOrder) {
+    line(`VÕRDLUS OSTUTELLIMUSEGA ${o.orderNo}: tellitud ${o.lines} rida / ${o.qty} tk — tarnitud ${o.deliveredLines} rida / ${o.deliveredQty} tk. ${o.matches ? 'KLAPIB' : 'EI KLAPI'}.`, { bold: true, color: o.matches ? 'FF007A33' : 'FFC00000' });
+  }
+  if (rec.unknownOrders.length) line(`HOIATUS: saatelehel on tellimus(ed) ${rec.unknownOrders.join(', ')}, mille PO-d ei laaditud üles`, { bold: true, color: 'FFC00000' });
+  r++;
+  const tag = l => multiPO ? `${l.orderNo} / ${l.rea}` : l.rea;
+  if (rec.missing.length) {
+    line(`Tellitud, kuid EI OLE ${multiNote ? 'nende saatelehtede' : 'selle saatelehe'} peal (${rec.missing.length} rida, ${rec.missingQty} tk):`, BOLD_OPT);
+    for (const l of rec.missing) put(line(`    ${tag(l)}  ${l.name}`), l, l.qty);
+    r++;
+  }
+  if (rec.short.length) {
+    line(`Osaliselt tarnitud (${rec.short.length} rida, puudu ${rec.shortQty} tk):`, BOLD_OPT);
+    for (const l of rec.short) put(line(`    ${tag(l)}  ${l.name}  — tellitud ${l.qty}, tarnitud ${l.delivered}`), l, l.delivered - l.qty);
+    r++;
+  }
+  if (rec.over.length) {
+    line(`Tarnitud rohkem kui tellitud (${rec.over.length} rida):`, BOLD_OPT);
+    for (const l of rec.over) put(line(`    ${tag(l)}  ${l.name}  — tellitud ${l.qty}, tarnitud ${l.delivered}`), l, l.delivered - l.qty);
+    r++;
+  }
+  const extra = rec.items.filter(i => !i.po);
+  if (extra.length) {
+    line(`Saatelehel, kuid EI OLE ${multiPO ? 'ühelgi tellimusel' : 'tellimusel'} (${extra.length} rida):`, BOLD_OPT);
+    for (const i of extra) {
+      const row = line(`    ${multiNote ? `Saateleht ${rec.noteTotals[i.noteIdx].noteNo}, ` : ''}Pos ${i.pos}  ${i.name}`);
+      row.getCell(3).value = i.ean; row.getCell(3).numFmt = '@'; row.getCell(4).value = i.qty;
+    }
+    r++;
+  }
+  return r;
+}
+const BOLD_OPT = { bold: true };
+
 export async function buildWorkbook({ po, note, rec }) {
   const ExcelJS = window.ExcelJS;
   const wb = new ExcelJS.Workbook();
   wb.creator = 'Saatelehe kontroll';
-  const noteNo = note.meta.noteNo || '';
-  const ws = wb.addWorksheet(('Saateleht ' + noteNo).trim().slice(0, 31), {
-    pageSetup: { paperSize: 9, orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0, margins: { left: 0.4, right: 0.4, top: 0.5, bottom: 0.5, header: 0.2, footer: 0.2 } },
-  });
-  ws.columns = [
-    { key: 'pos', width: 7 },
-    { key: 'name', width: 44 },
-    { key: 'ean', width: 16 },
-    { key: 'qty', width: 7 },
-    { key: 'bc', width: 30 },
-    { key: 'rea', width: 8 },
-    { key: 'code', width: 10 },
-    { key: 'sup', width: 13 },
-    { key: 'ord', width: 8 },
-    { key: 'notes', width: 36 },
+  const multiNote = rec.noteTotals.length > 1;
+  const multiPO = !!po && (po.orderNos || []).length > 1;
+
+  const cols = [
+    { title: 'Pos', width: 7 },
+    { title: 'Nimetus', width: 44 },
+    { title: 'EAN', width: 16 },
+    { title: 'Kogus', width: 7 },
+    { title: 'Triipkood', width: 30 },
+    { title: po ? 'PO rida' : '', width: 8, hide: !po },
+    { title: po ? (multiPO ? 'Tellimus' : 'Meie kood') : '', width: multiPO ? 12 : 10, hide: !po },
+    { title: 'Tarnija kood', width: 13 },
+    { title: po ? 'Tellitud' : '', width: 8, hide: !po },
+    { title: 'Märkused', width: 36 },
   ];
-  const orderNo = note.meta.customerOrderNo || po?.orderNo || '';
-  const bold = { bold: true };
-  // labels and values in one cell each, so the text is not clipped by the narrow Pos column
-  ws.getCell('A1').value = `Tarnija: ${po?.supplier || ''}`;
-  ws.getCell('A2').value = `Saateleht: ${noteNo || '?'}${note.meta.date ? `   (${note.meta.date})` : ''}`;
-  ws.getCell('A3').value = `Kliendi tellimuse nr: ${orderNo}`;
-  ['A1', 'A2'].forEach(a => { ws.getCell(a).font = bold; });
-  ws.getCell('A3').font = { bold: true, size: 12 };
-  ws.getRow(4).height = 45;
-  ws.getRow(5).height = 7.5;
-  if (orderNo) {
-    const id = wb.addImage({ base64: barcodePng(orderNo, 'CODE128'), extension: 'png' });
-    ws.addImage(id, { tl: { col: 1, row: 3 }, ext: { width: 2476080 * PX_PER_EMU, height: 523440 * PX_PER_EMU }, editAs: 'oneCell' });
-  }
-  const header = ['Pos', 'Nimetus', 'EAN', 'Kogus', 'Triipkood', 'PO rida', 'Meie kood', 'Tarnija kood', 'Tellitud', 'Märkused'];
-  if (!po) { header[5] = header[6] = header[8] = ''; ws.getColumn(6).hidden = true; ws.getColumn(7).hidden = true; ws.getColumn(9).hidden = true; }
-  const hr = ws.getRow(6);
-  hr.values = header; hr.height = 21.75;
-  hr.eachCell(c => {
-    c.font = { bold: true, color: { argb: 'FFFFFFFF' } };
-    c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1F4E78' } };
-    c.alignment = { horizontal: 'center', vertical: 'middle' };
-  });
-  const thin = { style: 'thin', color: { argb: 'FFBFBFBF' } };
-  let r = 7;
-  for (const it of rec.items) {
-    const row = ws.getRow(r);
-    row.values = [
-      it.pos, it.name || it.po?.name || '', it.ean || '', isNaN(it.qty) ? null : it.qty, null,
-      it.po?.rea || '', it.po?.code || '', it.supplierCode || it.po?.supplierCode || '',
-      it.po ? it.po.qty : null, it.notes.join('; '),
-    ];
-    row.height = 30;
-    row.eachCell({ includeEmpty: true }, (c, col) => {
-      c.alignment = { vertical: 'middle', wrapText: col === 2 || col === 10, horizontal: [1, 4, 6, 9].includes(col) ? 'center' : undefined };
-      c.border = { bottom: thin };
-      if (it.check) c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFF2CC' } };
-    });
-    ws.getCell(r, 3).numFmt = '@';
-    const fmt = barcodeFormat(it.ean);
-    if (fmt) {
-      const id = wb.addImage({ base64: barcodePng(it.ean, fmt), extension: 'png' });
-      ws.addImage(id, { tl: { col: 4, row: r - 1 }, ext: { width: 1714320 * PX_PER_EMU, height: 333000 * PX_PER_EMU }, editAs: 'oneCell' });
+  const setCols = ws => { ws.columns = cols.map(c => ({ width: c.width })); cols.forEach((c, i) => { if (c.hide) ws.getColumn(i + 1).hidden = true; }); };
+
+  // Batch comparison sheet first, when several delivery notes are in one go
+  if (multiNote && po) {
+    const ws = wb.addWorksheet('Võrdlus', { pageSetup: PAGE });
+    setCols(ws);
+    ws.getCell('A1').value = `Tarnija: ${po.supplier || ''}`; ws.getCell('A1').font = BOLD;
+    ws.getCell('A2').value = `Saatelehed: ${rec.noteTotals.map(t => t.noteNo || '?').join(', ')}`; ws.getCell('A2').font = BOLD;
+    ws.getCell('A3').value = `Kliendi tellimuse nr: ${po.orderNos.join(', ')}`; ws.getCell('A3').font = { bold: true, size: 12 };
+    let r = orderBarcodes(wb, ws, po.orderNos, 4) + 1;
+    for (const t of rec.noteTotals) {
+      ws.getCell(r, 2).value = `Saateleht ${t.noteNo || '?'}: ${t.lines} rida / ${t.qty} tk` +
+        (t.noteLines != null || t.noteQty != null ? ` — saatelehel ${t.noteLines ?? '?'} rida / ${t.noteQty ?? '?'} tk, ${t.linesOk !== false && t.qtyOk !== false ? 'klapib' : 'EI KLAPI'}` : ' — kokkuvõtet pole');
+      if (t.linesOk === false || t.qtyOk === false) ws.getCell(r, 2).font = { bold: true, color: { argb: 'FFC00000' } };
+      r++;
     }
     r++;
+    comparisonBlock(ws, r, { po, rec, multiPO, multiNote });
   }
-  const first = 7, last = r - 1;
-  const tot = ws.getRow(r);
-  tot.getCell(2).value = `KOKKU (${rec.items.length} rida)`;
-  tot.getCell(4).value = { formula: `SUM(D${first}:D${last})`, result: rec.totals.qty };
-  tot.font = bold; tot.getCell(4).alignment = { horizontal: 'center' };
-  r += 2;
-  const line = (text, opts = {}) => { const c = ws.getCell(r, 2); c.value = text; if (opts.bold) c.font = bold; if (opts.color) c.font = { bold: !!opts.bold, color: { argb: opts.color } }; r++; return ws.getRow(r - 1); };
 
-  const t = rec.totals;
-  const parts = [];
-  if (t.noteLines != null) parts.push(`Artikleid kokku ${t.noteLines} — ${t.linesOk ? 'klapib' : `EI KLAPI (loetud ${t.lines})`}`);
-  if (t.noteQty != null) parts.push(`Kogus kokku ${t.noteQty} — ${t.qtyOk ? 'klapib' : `EI KLAPI (loetud ${t.qty})`}`);
-  line('Kontroll saatelehe kokkuvõttega: ' + (parts.length ? parts.join('; ') : 'saatelehel kokkuvõtet ei leitud'), { bold: true, color: (t.linesOk === false || t.qtyOk === false) ? 'FFC00000' : undefined });
-  r++;
-  if (po) {
-    const status = rec.matches ? 'KLAPIB' : 'EI KLAPI';
-    line(`VÕRDLUS OSTUTELLIMUSEGA ${po.orderNo}: tellitud ${rec.poTotals.lines} rida / ${rec.poTotals.qty} tk — tarnitud ${t.lines} rida / ${t.qty} tk. ${status}.`, { bold: true, color: rec.matches ? 'FF007A33' : 'FFC00000' });
-    if (!rec.orderOk) line(`HOIATUS: saatelehel on tellimuse nr ${note.meta.orderNosOnNote.join(', ')}, mitte ${po.orderNo}`, { bold: true, color: 'FFC00000' });
-    if (rec.missing.length) {
-      line(`Tellitud, kuid EI OLE selle saatelehe peal (${rec.missing.length} rida, ${rec.missingQty} tk):`, { bold: true });
-      for (const l of rec.missing) {
-        const row = line(`    ${l.rea}  ${l.name}`);
-        row.getCell(3).value = l.ean; row.getCell(3).numFmt = '@'; row.getCell(4).value = l.qty;
-        row.getCell(7).value = l.code; row.getCell(8).value = l.supplierCode;
+  rec.noteTotals.forEach((t, ni) => {
+    const items = rec.items.filter(i => i.noteIdx === ni);
+    let name = ('Saateleht ' + (t.noteNo || ni + 1)).slice(0, 31);
+    if (wb.getWorksheet(name)) name = (name.slice(0, 27) + ' (' + (ni + 1) + ')');
+    const ws = wb.addWorksheet(name, { pageSetup: PAGE });
+    setCols(ws);
+    const orders = [...new Set([...items.filter(i => i.po).map(i => i.po.orderNo), ...(t.orderNos || [])])]
+      .filter(o => !po || po.orderNos.includes(o) || (t.orderNos || []).includes(o));
+    const meta = (note.notes || [note.meta])[ni] || {};
+    ws.getCell('A1').value = `Tarnija: ${po?.supplier || ''}`;
+    ws.getCell('A2').value = `Saateleht: ${t.noteNo || '?'}${t.date ? `   (${t.date})` : ''}`;
+    ws.getCell('A3').value = `Kliendi tellimuse nr: ${orders.join(', ') || meta.customerOrderNo || ''}`;
+    ['A1', 'A2'].forEach(a => { ws.getCell(a).font = BOLD; });
+    ws.getCell('A3').font = { bold: true, size: 12 };
+    let hdr = orderBarcodes(wb, ws, orders, 4) + 1;
+    ws.getRow(hdr - 1).height = 7.5;
+    const cTitles = cols.map((c, i) => (i === 6 && po && !multiPO) ? { ...c, title: 'Meie kood' } : c);
+    header(ws, hdr, cTitles);
+    let r = hdr + 1;
+    for (const it of items) {
+      const row = ws.getRow(r);
+      row.values = [
+        it.pos, it.name || it.po?.name || '', it.ean || '', isNaN(it.qty) ? null : it.qty, null,
+        it.po?.rea || '', multiPO ? (it.po?.orderNo || '') : (it.po?.code || ''), it.supplierCode || it.po?.supplierCode || '',
+        it.po ? it.po.qty : null, it.notes.join('; '),
+      ];
+      row.height = 30;
+      row.eachCell({ includeEmpty: true }, (c, col) => {
+        c.alignment = { vertical: 'middle', wrapText: col === 2 || col === 10, horizontal: [1, 4, 6, 9].includes(col) ? 'center' : undefined };
+        c.border = { bottom: THIN };
+        if (it.check) c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFF2CC' } };
+      });
+      ws.getCell(r, 3).numFmt = '@';
+      const fmt = barcodeFormat(it.ean);
+      if (fmt) {
+        const id = wb.addImage({ base64: barcodePng(it.ean, fmt), extension: 'png' });
+        ws.addImage(id, { tl: { col: 4, row: r - 1 }, ext: { width: 1714320 * PX_PER_EMU, height: 333000 * PX_PER_EMU }, editAs: 'oneCell' });
       }
       r++;
     }
-    if (rec.short.length) {
-      line(`Osaliselt tarnitud (${rec.short.length} rida, puudu ${rec.shortQty} tk):`, { bold: true });
-      for (const l of rec.short) {
-        const row = line(`    ${l.rea}  ${l.name}  — tellitud ${l.qty}, tarnitud ${l.delivered}`);
-        row.getCell(3).value = l.ean; row.getCell(3).numFmt = '@'; row.getCell(4).value = l.delivered - l.qty;
-        row.getCell(7).value = l.code; row.getCell(8).value = l.supplierCode;
-      }
-      r++;
-    }
-    if (rec.over.length) {
-      line(`Tarnitud rohkem kui tellitud (${rec.over.length} rida):`, { bold: true });
-      for (const l of rec.over) {
-        const row = line(`    ${l.rea}  ${l.name}  — tellitud ${l.qty}, tarnitud ${l.delivered}`);
-        row.getCell(3).value = l.ean; row.getCell(3).numFmt = '@'; row.getCell(4).value = l.delivered - l.qty;
-      }
-      r++;
-    }
-    const extra = rec.items.filter(i => !i.po);
-    if (extra.length) {
-      line(`Saatelehel, kuid EI OLE tellimusel (${extra.length} rida):`, { bold: true });
-      for (const i of extra) {
-        const row = line(`    Pos ${i.pos}  ${i.name}`);
-        row.getCell(3).value = i.ean; row.getCell(3).numFmt = '@'; row.getCell(4).value = i.qty;
-      }
-      r++;
-    }
-  }
-  line('Kollased read: OCR-i või sobitamise tõttu kontrollida käsitsi.', { color: 'FF7F6000' });
-  ws.views = [{ state: 'frozen', ySplit: 6 }];
-  ws.pageSetup.printTitlesRow = '6:6';
+    const first = hdr + 1, last = r - 1;
+    const tot = ws.getRow(r);
+    tot.getCell(2).value = `KOKKU (${items.length} rida)`;
+    tot.getCell(4).value = { formula: `SUM(D${first}:D${Math.max(first, last)})`, result: t.qty };
+    tot.font = BOLD; tot.getCell(4).alignment = { horizontal: 'center' };
+    r += 2;
+    const parts = [];
+    if (t.noteLines != null) parts.push(`Artikleid kokku ${t.noteLines} — ${t.linesOk ? 'klapib' : `EI KLAPI (loetud ${t.lines})`}`);
+    if (t.noteQty != null) parts.push(`Kogus kokku ${t.noteQty} — ${t.qtyOk ? 'klapib' : `EI KLAPI (loetud ${t.qty})`}`);
+    const c = ws.getCell(r, 2);
+    c.value = 'Kontroll saatelehe kokkuvõttega: ' + (parts.length ? parts.join('; ') : 'saatelehel kokkuvõtet ei leitud');
+    c.font = { bold: true, color: (t.linesOk === false || t.qtyOk === false) ? { argb: 'FFC00000' } : undefined };
+    r += 2;
+    if (po && !multiNote) r = comparisonBlock(ws, r, { po, rec, multiPO, multiNote });
+    else if (po) { ws.getCell(r, 2).value = 'Võrdlus tellimus(t)ega: vaata lehte "Võrdlus".'; r += 2; }
+    ws.getCell(r, 2).value = 'Kollased read: OCR-i või sobitamise tõttu kontrollida käsitsi.';
+    ws.getCell(r, 2).font = { color: { argb: 'FF7F6000' } };
+    ws.views = [{ state: 'frozen', ySplit: hdr }];
+    ws.pageSetup.printTitlesRow = `${hdr}:${hdr}`;
+  });
   return wb.xlsx.writeBuffer();
 }

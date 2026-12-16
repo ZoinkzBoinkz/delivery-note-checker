@@ -1,6 +1,6 @@
 # Saatelehe kontroll (delivery note checker)
 
-Static web app: upload a scanned delivery note (saateleht) and the matching purchase order PDF.
+Static web app: upload one or more scanned delivery notes (saatelehed) and the matching purchase order PDF(s).
 It OCRs the note in the browser, checks the note's own totals and EAN check digits,
 compares it line by line with the order, and exports an Excel sheet with scannable
 EAN-13 barcodes (customer order number as Code128 at the top).
@@ -21,6 +21,10 @@ The app must be served over http(s); opening `index.html` straight from disk wil
 1. EAN on the note = EAN on the order (OCR slips of one digit are repaired against the order's EANs).
 2. Otherwise the supplier code (e.g. `123456A789`) = the `[code]` on the order.
 3. Otherwise a name similarity match; these lines are always highlighted for checking.
+Several notes and orders can be processed together: pages are split into notes by the note number
+(each PDF file starts a new note), each note's printed totals are checked on its own, and the whole batch is
+compared with all uploaded orders. An article on several orders is booked to the order printed on that note
+first, then to the order that still has quantity open. The order PDF is optional.
 Yellow lines need a human look. Quantities, EANs and the linked order line can be edited on screen before exporting.
 
 ## Files

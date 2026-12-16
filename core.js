@@ -69,7 +69,37 @@ export function parsePO(pages) {
       });
     }
   }
-  return { orderNo, date, supplier, lines };
+  return { orderNo, orderNos: [orderNo], date, supplier, lines: lines.map(l => ({ ...l, orderNo })) };
+}
+
+// Several order PDFs -> one combined order. Every line keeps its own orderNo.
+export function mergePOs(pos) {
+  pos = pos.filter(p => p && p.lines.length);
+  if (!pos.length) return null;
+  if (pos.length === 1) return pos[0];
+  const uniq = a => [...new Set(a.filter(Boolean))];
+  return {
+    orderNo: uniq(pos.map(p => p.orderNo)).join(', '),
+    orderNos: uniq(pos.flatMap(p => p.orderNos || [p.orderNo])),
+    date: uniq(pos.map(p => p.date)).join(', '),
+    supplier: uniq(pos.map(p => p.supplier)).join(', '),
+    lines: pos.flatMap(p => p.lines),
+  };
+}
+
+// Several delivery notes -> one batch. Items keep noteIdx; metas are kept per note.
+export function combineNotes(notes) {
+  return {
+    meta: notes[0]?.meta || { totals: {}, orderNosOnNote: [] },
+    notes: notes.map(n => n.meta),
+    items: notes.flatMap((n, ni) => n.items.map(it => ({ ...it, noteIdx: ni }))),
+  };
+}
+
+// Quick look at a page's text: which delivery note number is printed on it?
+export function noteNumberOf(text) {
+  const m = text.match(/Saateleh(?:t|e)?\s*(?:nr\.?)?\s*[:.]?\s*([A-Z]?\d{5,12})/i);
+  return m ? m[1] : '';
 }
 
 export function parseNum(s) {
@@ -85,14 +115,14 @@ const UNIT_RE = /^(tk\.?|tk|pc|pcs|pce|kpl|tükk|tk,|st|stk|pk|pakk|kmpl|m|l)$/i
 function buildIndex(po) {
   const byEan = new Map(), byCode = new Map();
   (po?.lines || []).forEach((l, i) => {
-    if (l.ean) byEan.set(l.ean, i);
+    if (l.ean && !byEan.has(l.ean)) byEan.set(l.ean, i);
     if (l.supplierCode) {
       for (const c of l.supplierCode.split(/\s+/)) {
         const k = codeKey(c);
-        if (k.length >= 5) byCode.set(k, i);
+        if (k.length >= 5 && !byCode.has(k)) byCode.set(k, i);
       }
     }
-    if (l.code && l.code.length >= 6) byCode.set(codeKey(l.code), i);
+    if (l.code && l.code.length >= 6 && !byCode.has(codeKey(l.code))) byCode.set(codeKey(l.code), i);
   });
   return { byEan, byCode };
 }
@@ -166,12 +196,12 @@ export function parseNote(pagesText, po) {
   const idx = buildIndex(po);
   const text = pagesText.join('\n');
   const meta = { noteNo: '', date: '', customerOrderNo: '', supplierOrderNo: '', totals: {} };
-  const nm = text.match(/Saateleh(?:t|e)?\s*(?:nr\.?)?\s*[:.]?\s*([A-Z]?\d{5,12})/i);
-  if (nm) meta.noteNo = nm[1];
+  meta.noteNo = noteNumberOf(text);
   const dm = text.match(/Kuup[äa]ev\W{0,3}\s*(\d{2}\.\d{2}\.\d{4})/i) || text.match(/(\d{2}\.\d{2}\.20\d{2})/);
   if (dm) meta.date = dm[1];
   const orders = [...text.matchAll(/\b(45\d{8})\b/g)].map(m => m[1]);
-  meta.customerOrderNo = (po && orders.includes(po.orderNo)) ? po.orderNo : (orders[0] || '');
+  const poNos = po ? (po.orderNos || [po.orderNo]) : [];
+  meta.customerOrderNo = orders.find(o => poNos.includes(o)) || orders[0] || '';
   meta.orderNosOnNote = [...new Set(orders)];
   const sm = text.match(/TELLIMUS\s+NR\.?\s*(\d{6,12})/i);
   if (sm) meta.supplierOrderNo = sm[1];
@@ -345,9 +375,29 @@ function digitConfusion(a, b) {
 // ---------------------------------------------------------------- Reconciliation
 // links: optional { [itemIndex]: poIdx | -1 } manual overrides from the review screen
 export function reconcile(note, po, links = {}) {
-  const items = note.items.map((it, i) => ({ ...it, pos: i + 1, notes: [] }));
+  const metas = note.notes || [note.meta];
+  const items = note.items.map((it, i) => ({ ...it, noteIdx: it.noteIdx || 0, notes: [] }));
+  const posCount = {};
+  for (const it of items) it.pos = posCount[it.noteIdx] = (posCount[it.noteIdx] || 0) + 1;
   // manual links first
-  for (const [k, v] of Object.entries(links)) if (items[k]) { items[k].poIdx = v; items[k].matchBy = v >= 0 ? 'käsitsi' : ''; }
+  for (const [k, v] of Object.entries(links)) if (items[k]) { items[k].poIdx = v; items[k].matchBy = v >= 0 ? 'käsitsi' : ''; items[k].manual = true; }
+  // The same article can be on several orders: share the delivered quantity out,
+  // preferring orders printed on that delivery note, then orders with quantity still open.
+  if (po && (po.orderNos || []).length > 1) {
+    const open = po.lines.map(l => l.qty || 0);
+    const same = (a, b) => (a.ean && a.ean === b.ean) || (!a.ean && a.supplierCode && a.supplierCode === b.supplierCode);
+    for (const it of items) {
+      if (it.poIdx < 0 || it.manual) continue;
+      const base = po.lines[it.poIdx];
+      const cands = po.lines.map((l, i) => i).filter(i => same(po.lines[i], base));
+      if (cands.length > 1) {
+        const onNote = metas[it.noteIdx]?.orderNosOnNote || [];
+        cands.sort((a, b) => (onNote.includes(po.lines[b].orderNo) - onNote.includes(po.lines[a].orderNo)) || ((open[b] > 0) - (open[a] > 0)));
+        it.poIdx = cands[0];
+      }
+      open[it.poIdx] -= isNaN(it.qty) ? 0 : it.qty;
+    }
+  }
   // name-based suggestions for unmatched items against PO lines nobody claimed
   if (po) {
     const claimed = new Set(items.map(i => i.poIdx).filter(i => i >= 0));
@@ -411,18 +461,44 @@ export function reconcile(note, po, links = {}) {
       if (got > it.po.qty) { it.notes.push(`Ületarne: tellitud ${it.po.qty}`); it.check = true; }
     }
   }
-  const sumQty = items.reduce((s, it) => s + (isNaN(it.qty) ? 0 : it.qty), 0);
-  const t = note.meta.totals;
+  const qsum = arr => arr.reduce((s, it) => s + (isNaN(it.qty) ? 0 : it.qty), 0);
+  const noteTotals = metas.map((m, ni) => {
+    const its = items.filter(i => i.noteIdx === ni); const t = m.totals || {};
+    const q = qsum(its);
+    return {
+      noteNo: m.noteNo, date: m.date, lines: its.length, qty: q, noteLines: t.lines, noteQty: t.qty,
+      linesOk: t.lines == null ? null : t.lines === its.length,
+      qtyOk: t.qty == null ? null : Math.abs(t.qty - q) < 1e-6,
+      orderNos: m.orderNosOnNote || [],
+    };
+  });
+  const sumQty = qsum(items);
+  const anyT = noteTotals.filter(t => t.noteLines != null || t.noteQty != null);
   const totals = {
     lines: items.length, qty: sumQty,
-    noteLines: t.lines, noteQty: t.qty,
-    linesOk: t.lines == null ? null : t.lines === items.length,
-    qtyOk: t.qty == null ? null : Math.abs(t.qty - sumQty) < 1e-6,
+    noteLines: anyT.length === noteTotals.length ? noteTotals.reduce((s, t) => s + (t.noteLines ?? 0), 0) : (noteTotals.length === 1 ? noteTotals[0].noteLines : undefined),
+    noteQty: anyT.length === noteTotals.length ? noteTotals.reduce((s, t) => s + (t.noteQty ?? 0), 0) : (noteTotals.length === 1 ? noteTotals[0].noteQty : undefined),
+    linesOk: anyT.length ? anyT.every(t => t.linesOk !== false) : null,
+    qtyOk: anyT.length ? anyT.every(t => t.qtyOk !== false) : null,
   };
   const poQty = po ? po.lines.reduce((s, l) => s + (l.qty || 0), 0) : 0;
-  const orderOk = !po || !note.meta.orderNosOnNote.length || note.meta.orderNosOnNote.includes(po.orderNo);
+  const poNos = po ? (po.orderNos || [po.orderNo]) : [];
+  const ordersOnNotes = [...new Set(metas.flatMap(m => m.orderNosOnNote || []))];
+  const unknownOrders = po ? ordersOnNotes.filter(o => !poNos.includes(o)) : [];
+  const orderOk = unknownOrders.length === 0;
+  // per order summary
+  const perOrder = poNos.map(o => {
+    const ls = po.lines.filter(l => l.orderNo === o);
+    const mi = missing.filter(l => l.orderNo === o), sh = short.filter(l => l.orderNo === o), ov = over.filter(l => l.orderNo === o);
+    const delivered = items.filter(i => i.po && i.po.orderNo === o);
+    return { orderNo: o, lines: ls.length, qty: ls.reduce((s, l) => s + (l.qty || 0), 0),
+      deliveredLines: delivered.length, deliveredQty: qsum(delivered),
+      missing: mi.length, missingQty: mi.reduce((s, l) => s + l.qty, 0),
+      short: sh.length, shortQty: sh.reduce((s, l) => s + (l.qty - l.delivered), 0), over: ov.length,
+      matches: mi.length === 0 && sh.length === 0 && ov.length === 0 };
+  });
   return {
-    items, missing, short, over, totals,
+    items, missing, short, over, totals, noteTotals, perOrder, unknownOrders, ordersOnNotes,
     poTotals: po ? { lines: po.lines.length, qty: poQty } : null,
     matches: po ? (missing.length === 0 && short.length === 0 && over.length === 0 && items.every(i => i.po)) : null,
     orderOk,
@@ -432,9 +508,10 @@ export function reconcile(note, po, links = {}) {
 }
 
 // Look up a PO line by EAN (used when the user corrects an EAN on the review screen)
-export function poIndexForEan(ean, po) {
+export function poIndexForEan(ean, po, preferOrders = []) {
   if (!po || !ean) return -1;
-  return po.lines.findIndex(l => l.ean === ean);
+  const c = po.lines.map((l, i) => i).filter(i => po.lines[i].ean === ean);
+  return c.find(i => preferOrders.includes(po.lines[i].orderNo)) ?? (c.length ? c[0] : -1);
 }
 
 // Rebuild text lines from pdf.js text items (for delivery notes that are digital PDFs)
