@@ -14,26 +14,41 @@ window.__state = state; // handy for debugging in the console
 // ------------------------------------------------------------------ file inputs
 function wireDrop(zoneId, inputId, onFiles) {
   const zone = $(zoneId), input = $(inputId);
-  input.addEventListener('change', () => onFiles([...input.files]));
+  // clear the input afterwards so the same file can be picked again after removing it
+  input.addEventListener('change', () => { onFiles([...input.files]); input.value = ''; });
   zone.addEventListener('dragover', e => { e.preventDefault(); zone.classList.add('over'); });
   zone.addEventListener('dragleave', () => zone.classList.remove('over'));
   zone.addEventListener('drop', e => { e.preventDefault(); zone.classList.remove('over'); onFiles([...e.dataTransfer.files]); });
 }
+// files are added to what is already there; each box has its own clear button and a × per file
+const fileKey = f => f.name + ':' + f.size + ':' + f.lastModified;
+function addTo(list, files) { for (const f of files) if (!list.some(g => fileKey(g) === fileKey(f))) list.push(f); }
 wireDrop('dropNote', 'fileNote', files => {
   // a PO dropped onto the note box by mistake: route it
   const pos = files.filter(f => /\bPO\b|order|tellimus/i.test(f.name) && /\.pdf$/i.test(f.name) && files.length > 1);
   if (pos.length) { addPOs(pos); files = files.filter(f => !pos.includes(f)); }
-  state.noteFiles = files; showNames(); updateBtn();
+  addTo(state.noteFiles, files); showNames(); updateBtn();
 });
-wireDrop('dropPO', 'filePO', files => { state.poFiles = []; addPOs(files); });
+wireDrop('dropPO', 'filePO', files => addPOs(files));
 function addPOs(files) {
-  state.poFiles.push(...files.filter(f => /\.pdf$/i.test(f.name) || f.type === 'application/pdf'));
+  addTo(state.poFiles, files.filter(f => /\.pdf$/i.test(f.name) || f.type === 'application/pdf'));
   showNames(); updateBtn();
 }
 function showNames() {
-  $('nameNote').textContent = state.noteFiles.map(f => f.name).join(', ') || t('noteDrop');
-  $('namePO').textContent = state.poFiles.map(f => f.name).join(', ') || t('poDrop');
+  const chips = (list, which) => list.map((f, i) => `<span class="chip">${esc(f.name)}<button type="button" class="x" data-which="${which}" data-i="${i}" title="${esc(t('remove'))}">×</button></span>`).join('');
+  $('nameNote').innerHTML = state.noteFiles.length ? chips(state.noteFiles, 'note') : esc(t('noteDrop'));
+  $('namePO').innerHTML = state.poFiles.length ? chips(state.poFiles, 'po') : esc(t('poDrop'));
+  $('clearNote').hidden = !state.noteFiles.length;
+  $('clearPO').hidden = !state.poFiles.length;
 }
+// buttons sit inside the drop box <label>: keep them from opening the file dialog
+for (const id of ['dropNote', 'dropPO']) $(id).addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b) return;
+  e.preventDefault(); e.stopPropagation();
+  const list = (b.dataset.which || (id === 'dropNote' ? 'note' : 'po')) === 'note' ? state.noteFiles : state.poFiles;
+  if (b.classList.contains('x')) list.splice(+b.dataset.i, 1); else list.length = 0;
+  showNames(); updateBtn();
+});
 function updateBtn() { $('btnRun').disabled = !state.noteFiles.length; }
 $('btnReset').onclick = () => location.reload();
 
