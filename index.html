@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="et">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Saatelehe kontroll</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+<script src="lib/exceljs.min.js"></script>
+<script src="lib/JsBarcode.all.min.js"></script>
+<script src="lib/tesseract/tesseract.min.js"></script>
+</head>
+<body>
+<header>
+  <h1>Saatelehe kontroll</h1>
+  <p class="sub">Delivery note → searchable, checked against the order, with scannable barcodes. Everything runs in this browser; no file is uploaded anywhere.</p>
+</header>
+
+<main>
+  <section class="inputs">
+    <label class="drop" id="dropNote">
+      <input type="file" id="fileNote" accept=".pdf,image/*" multiple hidden>
+      <strong>1. Delivery note scan</strong>
+      <span>PDF or photo(s) of the saateleht</span>
+      <em id="nameNote">Click or drop files here</em>
+    </label>
+    <label class="drop" id="dropPO">
+      <input type="file" id="filePO" accept=".pdf" hidden>
+      <strong>2. Order (PO PDF)</strong>
+      <span>Optional, but needed for the comparison</span>
+      <em id="namePO">Click or drop file here</em>
+    </label>
+    <div class="go">
+      <button id="btnRun" disabled>Process</button>
+      <button id="btnReset" class="ghost">Clear</button>
+    </div>
+  </section>
+
+  <section id="progress" hidden>
+    <div class="bar"><div id="barFill"></div></div>
+    <p id="status"></p>
+  </section>
+
+  <section id="results" hidden>
+    <div class="actions">
+      <button id="btnXlsx">Download Excel with barcodes</button>
+      <button id="btnPrint" class="ghost">Print / save as PDF</button>
+    </div>
+    <div id="summary"></div>
+    <h2>Delivery note lines <small>(edit quantity, EAN or order line if OCR got it wrong; yellow = please check)</small></h2>
+    <div class="tablewrap"><table id="tblItems"></table></div>
+    <div id="lists"></div>
+    <details id="rawBox">
+      <summary>OCR text per page (for searching and spot checks)</summary>
+      <div id="raw"></div>
+    </details>
+  </section>
+</main>
+<footer>Runs offline in the browser · OCR: Tesseract (Estonian + English) · v0.1</footer>
+<script type="module" src="app.js"></script>
+</body>
+</html>

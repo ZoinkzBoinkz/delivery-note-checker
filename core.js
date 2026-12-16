@@ -1,0 +1,417 @@
+// Core logic: PO parsing, delivery note parsing, reconciliation.
+// Pure functions, no DOM. Used by the browser app and by the Node test harness.
+
+export function eanValid(code) {
+  if (!/^\d{8}$|^\d{12,14}$/.test(code)) return false;
+  const d = code.split('').map(Number);
+  const check = d.pop();
+  let sum = 0;
+  d.reverse().forEach((n, i) => { sum += n * (i % 2 === 0 ? 3 : 1); });
+  return (10 - (sum % 10)) % 10 === check;
+}
+
+const norm = s => s.normalize('NFKD').replace(/[̀-ͯ]/g, '').toUpperCase();
+// OCR look-alikes inside digit-heavy tokens
+const digitFix = s => s.replace(/[Oo]/g, '0').replace(/[Il|!]/g, '1').replace(/[S]/g, '5').replace(/B/g, '8');
+// comparison key for supplier codes: OCR often reads B as 8, O as 0, I as 1
+const codeKey = s => norm(s).replace(/[^0-9A-Z]/g, '').replace(/B/g, '8').replace(/O/g, '0').replace(/[IL]/g, '1');
+
+// ---------------------------------------------------------------- Order (PO) PDF
+// pages: [{ items: [{ str, x, y }] }]  (pdf.js text items; y grows upwards)
+export function parsePO(pages) {
+  const all = pages.map(p => p.items.map(i => i.str).join(' ')).join('\n');
+  const orderNo = (all.match(/Ostutellimus\s+(\d{8,12})/) || [])[1] || '';
+  const date = (all.match(/Kuupäev\s+(\d{2}\.\d{2}\.\d{4})/) || [])[1] || '';
+  let supplier = '';
+  const p0 = pages[0]?.items || [];
+  const hdr = p0.find(i => /Tellimuse saaja/.test(i.str));
+  if (hdr) {
+    const below = p0.filter(i => Math.abs(i.x - hdr.x) < 5 && i.y < hdr.y && i.str.trim())
+      .sort((a, b) => b.y - a.y)[0];
+    if (below) supplier = below.str.trim();
+  }
+  const lines = [];
+  for (const page of pages) {
+    const items = page.items.filter(i => i.str.trim());
+    const anchors = items.filter(i => i.x < 60 && /^\d{5}$/.test(i.str.trim()))
+      .sort((a, b) => b.y - a.y);
+    if (!anchors.length) continue;
+    const rows = anchors.map(a => ({ a, parts: [] }));
+    for (const it of items) {
+      if (anchors.includes(it)) continue;
+      let best = null, bd = 1e9;
+      for (const r of rows) { const d = Math.abs(r.a.y - it.y); if (d < bd) { bd = d; best = r; } }
+      if (best && bd <= 17) best.parts.push(it);
+    }
+    for (const r of rows) {
+      const ps = r.parts.sort((a, b) => (b.y - a.y) || (a.x - b.x));
+      const get = (x0, x1) => ps.filter(p => p.x >= x0 && p.x < x1);
+      const qtyTxt = get(60, 135).map(p => p.str).join(' ');
+      const qm = qtyTxt.match(/([\d.,]+)\s*([A-ZÕÄÖÜa-z]*)/);
+      const code = get(135, 190).map(p => p.str.trim()).join('');
+      const eanTxt = get(190, 272).map(p => p.str.trim()).join('');
+      const desc = get(272, 590).map(p => p.str.trim());
+      const supplierCodes = [];
+      const nameParts = [];
+      for (const d of desc) {
+        const m = d.match(/^\[(.+)\]$/);
+        if (m) supplierCodes.push(m[1].trim()); else nameParts.push(d);
+      }
+      // A description line may itself start with the EAN when it is glued (rare)
+      lines.push({
+        rea: r.a.str.trim(),
+        qty: qm ? parseNum(qm[1]) : NaN,
+        unit: qm ? qm[2] : '',
+        code: /^\d+$/.test(code) ? code : '',
+        ean: /^\d{8,14}$/.test(eanTxt) ? eanTxt : '',
+        name: nameParts.join(' ').replace(/\s+/g, ' ').trim(),
+        supplierCode: supplierCodes.join(' '),
+      });
+    }
+  }
+  return { orderNo, date, supplier, lines };
+}
+
+export function parseNum(s) {
+  if (s == null) return NaN;
+  s = String(s).trim();
+  if (/^\d{1,3}(\.\d{3})+(,\d+)?$/.test(s)) s = s.replace(/\./g, '');
+  return parseFloat(s.replace(',', '.'));
+}
+
+// ---------------------------------------------------------------- Delivery note (OCR text)
+const UNIT_RE = /^(tk\.?|tk|pc|pcs|pce|kpl|tükk|tk,|st|stk|pk|pakk|kmpl|m|l)$/i;
+
+function buildIndex(po) {
+  const byEan = new Map(), byCode = new Map();
+  (po?.lines || []).forEach((l, i) => {
+    if (l.ean) byEan.set(l.ean, i);
+    if (l.supplierCode) {
+      for (const c of l.supplierCode.split(/\s+/)) {
+        const k = codeKey(c);
+        if (k.length >= 5) byCode.set(k, i);
+      }
+    }
+    if (l.code && l.code.length >= 6) byCode.set(codeKey(l.code), i);
+  });
+  return { byEan, byCode };
+}
+
+function hamming(a, b) {
+  if (a.length !== b.length) return 99;
+  let d = 0; for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) d++;
+  return d;
+}
+
+// Find EAN-like tokens in a line. Returns [{start,end,raw,digits}]
+function findEanTokens(line) {
+  const out = [];
+  const re = /[0-9OoIl|BS]{3}[0-9OoIl| BS]{8,14}[0-9OoIl|BS]/g;
+  let m;
+  while ((m = re.exec(line))) {
+    // split on double spaces first: don't glue separate columns
+    const raw = m[0];
+    let off = 0;
+    const push = (chunk, at) => {
+      const digits = digitFix(chunk.replace(/\s/g, ''));
+      if (/^\d{12,14}$/.test(digits) && (chunk.match(/\d/g) || []).length >= 10) {
+        out.push({ start: at, end: at + chunk.length, raw: chunk, digits: digits.length === 14 && digits[0] === '0' ? digits.slice(1) : digits });
+        return true;
+      }
+      return false;
+    };
+    for (const chunk of raw.split(/(\s{2,})/)) {
+      const at = m.index + off;
+      const glued = digitFix(chunk.replace(/\s/g, ''));
+      // "000010 1234567" (position + code) must not be glued into a fake EAN:
+      // only glue single-spaced pieces when the result is a valid EAN
+      if (/\s/.test(chunk.trim()) && !eanValid(glued)) {
+        let o = 0;
+        for (const piece of chunk.split(/(\s+)/)) { push(piece, at + o); o += piece.length; }
+      } else push(chunk, at);
+      off += chunk.length;
+    }
+  }
+  return out;
+}
+
+function resolveEan(digits, idx, po) {
+  if (idx.byEan.has(digits)) return { ean: digits, poIdx: idx.byEan.get(digits), fixed: false };
+  const valid = eanValid(digits);
+  // OCR repair: one wrong digit, or 12/14 length slip, against the PO's EANs
+  if (po) {
+    let cand = [];
+    for (const [e, i] of idx.byEan) {
+      if (e.length === digits.length && hamming(e, digits) === 1) cand.push([e, i]);
+      else if (Math.abs(e.length - digits.length) === 1 && (e.includes(digits) || digits.includes(e))) cand.push([e, i]);
+    }
+    if (cand.length === 1) return { ean: cand[0][0], poIdx: cand[0][1], fixed: true, from: digits };
+  }
+  return { ean: digits, poIdx: -1, fixed: false, valid };
+}
+
+function isGarbage(seg) {
+  const t = seg.trim();
+  if (!t) return true;
+  const ns = t.replace(/\s/g, '');
+  const good = (ns.match(/[0-9A-Za-zÕÄÖÜõäöüŠšŽžØø]/g) || []).length;
+  return good / ns.length < 0.6 || /[—_=“”«»$€]{2,}/.test(t) || /—/.test(t);
+}
+
+const HEADER_RE = /(Saateleht|Lehek|Kuupäev|Nimetus|Tellimisnr|EAN kood|Mõõtühik|Kogus|Ribakood|Artikkel|Tootekood|Kirjeldus|Pakkide|kokku|KMKR|Reg\.|Pakendi|Telefon|Pank|Bank|IBAN|Saaja|Saatja|aadress|TELLIMUS|Märkused|Kliendi)/i;
+
+const COMPANY_RE = /\b(OÜ|OU|UÜ|AS|SIA|GmbH|Ltd|Oy|AB)\b/;
+
+export function parseNote(pagesText, po) {
+  const idx = buildIndex(po);
+  const text = pagesText.join('\n');
+  const meta = { noteNo: '', date: '', customerOrderNo: '', supplierOrderNo: '', totals: {} };
+  const nm = text.match(/Saateleh(?:t|e)?\s*(?:nr\.?)?\s*[:.]?\s*([A-Z]?\d{5,12})/i);
+  if (nm) meta.noteNo = nm[1];
+  const dm = text.match(/Kuup[äa]ev\W{0,3}\s*(\d{2}\.\d{2}\.\d{4})/i) || text.match(/(\d{2}\.\d{2}\.20\d{2})/);
+  if (dm) meta.date = dm[1];
+  const orders = [...text.matchAll(/\b(45\d{8})\b/g)].map(m => m[1]);
+  meta.customerOrderNo = (po && orders.includes(po.orderNo)) ? po.orderNo : (orders[0] || '');
+  meta.orderNosOnNote = [...new Set(orders)];
+  const sm = text.match(/TELLIMUS\s+NR\.?\s*(\d{6,12})/i);
+  if (sm) meta.supplierOrderNo = sm[1];
+  const tl = text.match(/Artik\w*\s+kokku\W*\s*([\d][\d\s.,]*)/i);
+  const tq = text.match(/Kogus\s+kokku\W*\s*([\d][\d\s.,]*)/i);
+  if (tl) meta.totals.lines = parseNum(tl[1].trim().split(/\s+/)[0]);
+  if (tq) meta.totals.qty = parseNum(tq[1].trim().split(/\s+/)[0]);
+
+  const items = [];
+  let cur = null;
+  const lines = text.split('\n');
+  for (let li = 0; li < lines.length; li++) {
+    const line = lines[li].replace(/\s+$/, '');
+    if (!line.trim()) { continue; }
+    // ---- anchors: EAN tokens and supplier-code tokens
+    const anchors = [];
+    for (const t of findEanTokens(line)) {
+      const r = resolveEan(t.digits, idx, po);
+      anchors.push({ ...t, kind: 'ean', ...r });
+    }
+    const tokRe = /[0-9A-Za-z][0-9A-Za-z\-\/.]{3,}/g; let tm;
+    while ((tm = tokRe.exec(line))) {
+      const k = codeKey(tm[0].replace(/\/$/, ''));
+      if (k.length >= 5 && idx.byCode.has(k) && !anchors.some(a => tm.index < a.end && tm.index + tm[0].length > a.start)) {
+        anchors.push({ start: tm.index, end: tm.index + tm[0].length, raw: tm[0], kind: 'code', code: k, poIdx: idx.byCode.get(k) });
+      }
+    }
+    if (!anchors.length) {
+      // continuation of the previous item's name?
+      if (cur && !cur.closed) {
+        const seg = line.trim().split(/\s{3,}/)[0];
+        if (!isGarbage(seg) && !HEADER_RE.test(seg) && !COMPANY_RE.test(seg) && seg.length < 60 && !/^\d+$/.test(seg)) {
+          cur.nameExtra.push(seg); cur.closed = cur.nameExtra.length >= 2; continue;
+        }
+      }
+      if (cur) cur.closed = true;
+      continue;
+    }
+    anchors.sort((a, b) => a.start - b.start);
+    const poIdx = anchors.map(a => a.poIdx).find(i => i >= 0) ?? -1;
+    const eanA = anchors.find(a => a.kind === 'ean');
+    const codeA = anchors.find(a => a.kind === 'code');
+    // quantity: look in the text after the last anchor
+    const lastEnd = Math.max(...anchors.map(a => a.end));
+    const firstStart = Math.min(...anchors.map(a => a.start));
+    const after = line.slice(lastEnd);
+    const q = extractQty(after);
+    // name: text around anchors minus qty/unit/leading position number
+    let nameTxt = (line.slice(0, firstStart) + ' ' + after.slice(0, q.cut >= 0 ? q.cut : after.length))
+      .replace(/^\s*\d{1,6}[°.]?\s+/, '').replace(/^[\s=—\-_~|‘'“"©>*.,:;]+/, '').replace(/\s{2,}/g, '  ').trim();
+    nameTxt = nameTxt.split(/\s{2,}/).filter(s => !isGarbage(s) && !UNIT_RE.test(s.trim())).join(' ').replace(/\s+/g, ' ').trim();
+
+    // same PO line as the current open item (e.g. a code line followed by an EAN line) -> merge
+    if (cur && poIdx >= 0 && cur.poIdx === poIdx && li - cur.lineNo <= 2) {
+      if (eanA && !cur.ean) Object.assign(cur, { ean: eanA.ean, eanFixedFrom: eanA.fixed ? eanA.from : '' });
+      if (isNaN(cur.qty) && !isNaN(q.qty)) Object.assign(cur, { qty: q.qty, qtyRaw: q.raw });
+      cur.lineNo = li;
+      continue;
+    }
+    if (isNaN(q.qty) && poIdx < 0) {
+      // an EAN-looking number with no quantity and no PO match: not an item line (e.g. "Pakkide nr")
+      if (cur) cur.closed = true;
+      continue;
+    }
+    cur = {
+      lineNo: li, raw: line.trim(),
+      name: nameTxt, nameExtra: [],
+      ean: eanA ? eanA.ean : '', eanFixedFrom: eanA && eanA.fixed ? eanA.from : '',
+      eanValid: eanA ? eanValid(eanA.ean) : null,
+      supplierCode: codeA ? codeA.raw.replace(/\/$/, '') : '',
+      qty: q.qty, qtyRaw: q.raw,
+      poIdx, matchBy: poIdx < 0 ? '' : (eanA && eanA.poIdx >= 0 ? 'EAN' : 'tarnija kood'),
+      closed: false,
+    };
+    items.push(cur);
+  }
+  // Note lines without codes: try to place lines that look like "name ... unit qty"
+  for (const it of items) {
+    it.name = [it.name, ...it.nameExtra].filter(Boolean).join(' ').replace(/×/g, 'x').replace(/\s+/g, ' ').trim();
+    if (it.ean) it.eanValid = eanValid(it.ean);
+    if (!it.supplierCode && it.poIdx >= 0) {
+      // pick a supplier-code-like token from the raw line
+      const m = it.raw.match(/\b(\d{3,}[A-Z]?\d{2,})\b/);
+      if (m && m[1] !== it.ean && idx.byCode.get(codeKey(m[1])) === it.poIdx) it.supplierCode = m[1];
+    }
+    delete it.nameExtra; delete it.closed;
+  }
+  return { meta, items };
+}
+
+function extractQty(after) {
+  // tokens with positions
+  const toks = []; const re = /\S+/g; let m;
+  while ((m = re.exec(after))) toks.push({ s: m[0], i: m.index });
+  let ui = -1;
+  for (let k = toks.length - 1; k >= 0; k--) if (UNIT_RE.test(toks[k].s.replace(/[,:;]$/, ''))) { ui = k; break; }
+  toks.forEach(t => { const c = t.s.replace(/^[«»"'‘’“”*.:;,|]+/, ''); t.i += t.s.length - c.length; t.s = c.replace(/(\d)[°º'’"”*:;,|»«]+$/, '$1'); });
+  const lead = s => { const mm = s.match(/^(\d+(?:[.,]\d+)?)/); return mm ? mm[1] : null; };
+  if (ui >= 0) {
+    const nx = toks[ui + 1];
+    if (nx && lead(nx.s)) {
+      const rest = toks.slice(ui + 1).map(t => t.s).join(' ');
+      return { qty: parseNum(lead(nx.s)), raw: rest, cut: toks[ui].i };
+    }
+    const pv = toks[ui - 1];
+    if (pv && /^\d+(?:[.,]\d+)?$/.test(pv.s)) return { qty: parseNum(pv.s), raw: pv.s + ' ' + toks[ui].s, cut: pv.i };
+  }
+  for (let k = toks.length - 1; k >= 0; k--) {
+    const s = toks[k].s;
+    if (/^\d{1,4}(?:[.,]0+)?(?:-?[A-Za-z]{1,4}\d?[A-Za-z]?)?$/.test(s) && !/^\d+(ml|l|kg|mm|cm|g|m)$/i.test(s)) {
+      return { qty: parseNum(lead(s)), raw: toks.slice(k).map(t => t.s).join(' '), cut: toks[k].i };
+    }
+  }
+  return { qty: NaN, raw: '', cut: -1 };
+}
+
+// ---------------------------------------------------------------- Name similarity
+const nameKey = s => norm(s || '').replace(/(\d),(\d)/g, '$1.$2').replace(/[^0-9A-Z.]+/g, ' ').trim();
+function trigrams(s) {
+  const t = new Map(); const x = '  ' + s + ' ';
+  for (let i = 0; i < x.length - 2; i++) { const g = x.slice(i, i + 3); t.set(g, (t.get(g) || 0) + 1); }
+  return t;
+}
+export function nameSimilarity(a, b) {
+  const A = trigrams(nameKey(a)), B = trigrams(nameKey(b));
+  let inter = 0, na = 0, nb = 0;
+  for (const [g, c] of A) { na += c; if (B.has(g)) inter += Math.min(c, B.get(g)); }
+  for (const c of B.values()) nb += c;
+  return na + nb ? (2 * inter) / (na + nb) : 0;
+}
+const CONFUSABLE = [['3', '8'], ['1', '7'], ['5', '6'], ['0', '8'], ['6', '8'], ['1', '4']];
+function digitConfusion(a, b) {
+  a = String(a); b = String(b);
+  if (a.length !== b.length) return false;
+  let diff = 0, ok = true;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) {
+    diff++; ok = ok && CONFUSABLE.some(([x, y]) => (a[i] === x && b[i] === y) || (a[i] === y && b[i] === x));
+  }
+  return diff === 1 && ok;
+}
+
+// ---------------------------------------------------------------- Reconciliation
+// links: optional { [itemIndex]: poIdx | -1 } manual overrides from the review screen
+export function reconcile(note, po, links = {}) {
+  const items = note.items.map((it, i) => ({ ...it, pos: i + 1, notes: [] }));
+  // manual links first
+  for (const [k, v] of Object.entries(links)) if (items[k]) { items[k].poIdx = v; items[k].matchBy = v >= 0 ? 'käsitsi' : ''; }
+  // name-based suggestions for unmatched items against PO lines nobody claimed
+  if (po) {
+    const claimed = new Set(items.map(i => i.poIdx).filter(i => i >= 0));
+    items.forEach((it, k) => {
+      if (it.poIdx >= 0 || k in links) return;
+      let best = -1, bs = 0;
+      po.lines.forEach((l, i) => { if (!claimed.has(i)) { const sc = nameSimilarity(it.name, l.name); if (sc > bs) { bs = sc; best = i; } } });
+      if (best >= 0 && bs >= 0.45) {
+        it.suggestIdx = best; it.suggestScore = bs;
+        const l = po.lines[best];
+        if (bs >= 0.5) {
+          it.poIdx = best; it.matchBy = 'nimi'; claimed.add(best); it.check = true;
+          it.notes.push(`Seotud nime järgi tellimuse reaga ${l.rea} (${Math.round(bs * 100)}%)` + (l.ean && it.ean && l.ean !== it.ean ? `, tellimuse EAN ${l.ean} on erinev` : '') + ' – KONTROLLI');
+        } else {
+          it.notes.push(`Võimalik vaste: rida ${l.rea} ${l.name} (${Math.round(bs * 100)}%)`);
+        }
+      }
+    });
+  }
+  for (const it of items) {
+    const pl = it.poIdx >= 0 ? po.lines[it.poIdx] : null;
+    it.po = pl;
+    if (pl) {
+      if (it.matchBy !== 'nimi' && !it.ean && pl.ean) { it.ean = pl.ean; it.eanValid = eanValid(pl.ean); it.notes.push('EAN tellimuselt'); }
+      if (!it.supplierCode && pl.supplierCode) it.supplierCode = pl.supplierCode;
+      // handwritten tick marks next to quantity ("1 +" read as "14")
+      if (!it.qtyManual && !isNaN(it.qty) && it.qty !== pl.qty) {
+        const s = String(it.qty), p = String(pl.qty);
+        if (s.length > p.length && s.startsWith(p)) {
+          it.notes.push(`OCR luges kogust "${it.qtyRaw}", eeldatud ${pl.qty} – KONTROLLI`);
+          it.qtyOcr = it.qty; it.qty = pl.qty; it.check = true;
+        }
+      }
+    }
+    if (isNaN(it.qty)) { it.notes.push('Kogus loetamatu – KONTROLLI'); it.check = true; }
+    if (it.eanFixedFrom) it.notes.push(`EAN parandatud (OCR: ${it.eanFixedFrom})`);
+    if (it.ean && !eanValid(it.ean)) { it.notes.push('EAN kontrollnumber vale – KONTROLLI'); it.check = true; }
+    if (!pl && po) { it.notes.unshift('Ei ole tellimusel'); it.check = true; }
+    if (pl && !it.qtyManual && !isNaN(it.qty) && it.qty !== pl.qty && digitConfusion(it.qty, pl.qty)) {
+      it.notes.push(`Kogus ${it.qty} vs tellitud ${pl.qty}: võib olla OCR viga – KONTROLLI`); it.check = true;
+    }
+  }
+  // duplicates (same PO line twice on the note)
+  const perPo = new Map();
+  for (const it of items) if (it.poIdx >= 0) perPo.set(it.poIdx, (perPo.get(it.poIdx) || 0) + (isNaN(it.qty) ? 0 : it.qty));
+  const missing = [], short = [], over = [];
+  if (po) {
+    po.lines.forEach((l, i) => {
+      const got = perPo.get(i);
+      if (got == null) missing.push(l);
+      else if (got < l.qty) short.push({ ...l, delivered: got });
+      else if (got > l.qty) over.push({ ...l, delivered: got });
+    });
+    for (const it of items) if (it.po) {
+      const got = perPo.get(it.poIdx);
+      if (got < it.po.qty) it.notes.push(`Tellitud ${it.po.qty}, tarnitud ${got}`);
+      if (got > it.po.qty) { it.notes.push(`Ületarne: tellitud ${it.po.qty}`); it.check = true; }
+    }
+  }
+  const sumQty = items.reduce((s, it) => s + (isNaN(it.qty) ? 0 : it.qty), 0);
+  const t = note.meta.totals;
+  const totals = {
+    lines: items.length, qty: sumQty,
+    noteLines: t.lines, noteQty: t.qty,
+    linesOk: t.lines == null ? null : t.lines === items.length,
+    qtyOk: t.qty == null ? null : Math.abs(t.qty - sumQty) < 1e-6,
+  };
+  const poQty = po ? po.lines.reduce((s, l) => s + (l.qty || 0), 0) : 0;
+  const orderOk = !po || !note.meta.orderNosOnNote.length || note.meta.orderNosOnNote.includes(po.orderNo);
+  return {
+    items, missing, short, over, totals,
+    poTotals: po ? { lines: po.lines.length, qty: poQty } : null,
+    matches: po ? (missing.length === 0 && short.length === 0 && over.length === 0 && items.every(i => i.po)) : null,
+    orderOk,
+    missingQty: missing.reduce((s, l) => s + l.qty, 0),
+    shortQty: short.reduce((s, l) => s + (l.qty - l.delivered), 0),
+  };
+}
+
+// Look up a PO line by EAN (used when the user corrects an EAN on the review screen)
+export function poIndexForEan(ean, po) {
+  if (!po || !ean) return -1;
+  return po.lines.findIndex(l => l.ean === ean);
+}
+
+// Rebuild text lines from pdf.js text items (for delivery notes that are digital PDFs)
+export function itemsToText(items) {
+  const rows = [];
+  for (const it of items.filter(i => i.str.trim()).sort((a, b) => (b.y - a.y) || (a.x - b.x))) {
+    let row = rows.find(r => Math.abs(r.y - it.y) < 3);
+    if (!row) { row = { y: it.y, parts: [] }; rows.push(row); }
+    row.parts.push(it);
+  }
+  rows.sort((a, b) => b.y - a.y);
+  return rows.map(r => r.parts.sort((a, b) => a.x - b.x).map(p => p.str.trim()).join('    ')).join('\n');
+}
