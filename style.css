@@ -34,6 +34,7 @@ td.num { text-align: center; }
 td input { font: inherit; width: 100%; border: 1px solid transparent; background: transparent; padding: 2px 4px; border-radius: 4px; }
 td input:hover, td input:focus { border-color: #9fb3c8; background: #fff; }
 td input.qty { width: 60px; text-align: center; }
+td input.unit { width: 52px; text-align: center; }
 td input.ean { width: 135px; font-variant-numeric: tabular-nums; }
 td select { font: inherit; max-width: 220px; }
 td.bc svg { height: 46px; width: auto; display: block; }

@@ -110,7 +110,13 @@ export function parseNum(s) {
 }
 
 // ---------------------------------------------------------------- Delivery note (OCR text)
-const UNIT_RE = /^(tk\.?|tk|pc|pcs|pce|kpl|tükk|tk,|st|stk|pk|pakk|kmpl|m|l)$/i;
+const UNIT_RE = /^(tk\.?|tk|tk,|pc|pcs|pce|kpl|tükk|st|stk|pk|pak|pakk|pkt|kmpl|kompl|set|cll|colli|kolli|karp|kast|box|ctn|ct|crt|rl|rull|paar|kg|m|m2|l)$/i;
+// unit families, so "tk" on the note and "PCE" on the order count as the same unit
+const UNIT_FAMILY = { tk: 'tk', pc: 'tk', pcs: 'tk', pce: 'tk', kpl: 'tk', tükk: 'tk', st: 'tk', stk: 'tk',
+  pk: 'pakk', pak: 'pakk', pakk: 'pakk', pkt: 'pakk', cll: 'colli', colli: 'colli', kolli: 'colli',
+  kmpl: 'kmpl', kompl: 'kmpl', set: 'kmpl', karp: 'karp', kast: 'karp', box: 'karp', ctn: 'karp', ct: 'karp', crt: 'karp', rl: 'rull', rull: 'rull' };
+export function unitFamily(u) { const k = String(u || '').toLowerCase().replace(/[.,:;]$/, ''); return k ? (UNIT_FAMILY[k] || k) : ''; }
+const cleanUnit = u => String(u || '').replace(/[.,:;]$/, '');
 
 function buildIndex(po) {
   const byEan = new Map(), byCode = new Map();
@@ -263,7 +269,7 @@ export function parseNote(pagesText, po) {
     // same PO line as the current open item (e.g. a code line followed by an EAN line) -> merge
     if (cur && poIdx >= 0 && cur.poIdx === poIdx && li - cur.lineNo <= 2) {
       if (eanA && !cur.ean) Object.assign(cur, { ean: eanA.ean, eanFixedFrom: eanA.fixed ? eanA.from : '' });
-      if (isNaN(cur.qty) && !isNaN(q.qty)) Object.assign(cur, { qty: q.qty, qtyRaw: q.raw });
+      if (isNaN(cur.qty) && !isNaN(q.qty)) Object.assign(cur, { qty: q.qty, qtyRaw: q.raw, unit: cleanUnit(q.unit) });
       cur.lineNo = li;
       continue;
     }
@@ -274,7 +280,7 @@ export function parseNote(pagesText, po) {
         .split(/\s{2,}/).filter(x => !isGarbage(x)).join(' ').replace(/\s+/g, ' ').trim();
       const code = (pl.match(/^\s*\d{2,6}\s+(\S+)/) || [])[1] || '';
       cur = { lineNo: li, raw: pl.trim() + ' / ' + line.trim(), name: nm, nameExtra: [], ean: eanA.ean, eanFixedFrom: '',
-        eanValid: true, supplierCode: /\d/.test(code) ? code : '', qty: pq.qty, qtyRaw: pq.raw, poIdx: -1, matchBy: '', closed: true };
+        eanValid: true, supplierCode: /\d/.test(code) ? code : '', qty: pq.qty, qtyRaw: pq.raw, unit: cleanUnit(pq.unit), poIdx: -1, matchBy: '', closed: true };
       items.push(cur);
       continue;
     }
@@ -290,7 +296,7 @@ export function parseNote(pagesText, po) {
       ean: eanA ? eanA.ean : '', eanFixedFrom: eanA && eanA.fixed ? eanA.from : '',
       eanValid: eanA ? eanValid(eanA.ean) : null,
       supplierCode: codeA ? codeA.raw.replace(/\/$/, '') : '',
-      qty: q.qty, qtyRaw: q.raw,
+      qty: q.qty, qtyRaw: q.raw, unit: cleanUnit(q.unit),
       poIdx, matchBy: poIdx < 0 ? '' : (eanA && eanA.poIdx >= 0 ? 'EAN' : 'tarnija kood'),
       closed: false,
     };
@@ -341,7 +347,9 @@ function extractQty(after) {
   for (let k = toks.length - 1; k >= 0; k--) {
     const s = toks[k].s;
     if (/^\d{1,4}(?:[.,]0+)?(?:-?[A-Za-z]{1,4}\d?[A-Za-z]?)?$/.test(s) && !/^\d+(ml|l|kg|mm|cm|g|m)$/i.test(s)) {
-      return { qty: parseNum(lead(s)), raw: toks.slice(k).map(t => t.s).join(' '), cut: toks[k].i };
+      const gl = (s.match(/^\d+(?:[.,]\d+)?-?([A-Za-z]{1,5})$/) || [])[1];
+      const nx = toks[k + 1] && UNIT_RE.test(toks[k + 1].s.replace(/[,:;.]$/, '')) ? toks[k + 1].s : '';
+      return { qty: parseNum(lead(s)), raw: toks.slice(k).map(t => t.s).join(' '), cut: toks[k].i, unit: (gl && UNIT_RE.test(gl)) ? gl : nx };
     }
   }
   return { qty: NaN, raw: '', cut: -1 };
@@ -437,6 +445,9 @@ export function reconcile(note, po, links = {}) {
       it.qtyOcr = it.qty; it.qty = it.tickGuess; it.check = true;
     }
     if (isNaN(it.qty)) { it.notes.push('Kogus loetamatu – KONTROLLI'); it.check = true; }
+    if (pl && it.unit && pl.unit && unitFamily(it.unit) !== unitFamily(pl.unit)) {
+      it.notes.push(`Ühik erineb: saatelehel ${it.unit}, tellimusel ${pl.unit}`); it.unitDiff = true;
+    }
     if (it.eanFixedFrom) it.notes.push(`EAN parandatud (OCR: ${it.eanFixedFrom})`);
     if (it.ean && !eanValid(it.ean)) { it.notes.push('EAN kontrollnumber vale – KONTROLLI'); it.check = true; }
     if (!pl && po) { it.notes.unshift('Ei ole tellimusel'); it.check = true; }
@@ -498,6 +509,7 @@ export function reconcile(note, po, links = {}) {
       matches: mi.length === 0 && sh.length === 0 && ov.length === 0 };
   });
   return {
+    unitDiff: items.filter(i => i.unitDiff).length,
     items, missing, short, over, totals, noteTotals, perOrder, unknownOrders, ordersOnNotes,
     poTotals: po ? { lines: po.lines.length, qty: poQty } : null,
     matches: po ? (missing.length === 0 && short.length === 0 && over.length === 0 && items.every(i => i.po)) : null,

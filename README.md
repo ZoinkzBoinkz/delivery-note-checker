@@ -5,7 +5,7 @@ It OCRs the note in the browser, checks the note's own totals and EAN check digi
 compares it line by line with the order, and exports an Excel sheet with scannable
 EAN-13 barcodes (customer order number as Code128 at the top).
 
-Nothing is uploaded anywhere: OCR (Tesseract, Estonian + English), PDF reading (pdf.js),
+Nothing is uploaded anywhere: OCR (Tesseract: Estonian, English, Finnish, German), PDF reading (pdf.js),
 Excel (ExcelJS) and barcodes (JsBarcode) all run locally in the browser from files in `lib/`.
 No CDNs, no external requests.
 

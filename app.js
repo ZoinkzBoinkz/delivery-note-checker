@@ -44,7 +44,7 @@ let workerPromise = null;
 function getWorker(onProgress) {
   if (!workerPromise) {
     const base = new URL('./lib/', import.meta.url).href;
-    workerPromise = Tesseract.createWorker(['est', 'eng'], 1, {
+    workerPromise = Tesseract.createWorker(['est', 'eng', 'fin', 'deu'], 1, {
       workerPath: base + 'tesseract/worker.min.js',
       corePath: base + 'tesseract/',
       langPath: base + 'lang',
@@ -215,6 +215,10 @@ function render() {
   } else {
     cards.push(`<div class="card warn"><h3>Order</h3><div class="big">No PO uploaded</div>Add the order PDF(s) to compare.</div>`);
   }
+  if (rec.unitDiff) {
+    const pairs = [...new Set(rec.items.filter(i => i.unitDiff).map(i => `${i.unit} vs ${i.po.unit}`))].join(', ');
+    cards.push(`<div class="card warn"><h3>Units differ from the order</h3><div class="big">${rec.unitDiff} line(s)</div>Note vs order: ${esc(pairs)}. Quantities are compared as written; check pack sizes.</div>`);
+  }
   const nCheck = rec.items.filter(i => i.check).length;
   cards.push(`<div class="card ${nCheck ? 'warn' : 'ok'}"><h3>Needs a look</h3><div class="big">${nCheck} line(s)</div>${nCheck ? 'Highlighted yellow below' : 'Nothing flagged'}</div>`);
   $('summary').innerHTML = cards.join('');
@@ -229,12 +233,13 @@ function render() {
       <td>${esc(it.name || it.po?.name)}${it.po && it.name && it.matchBy !== 'EAN' ? `<br><small>${esc(it.po.name)}</small>` : ''}</td>
       <td><input class="ean" value="${esc(it.ean)}" data-f="ean"></td>
       <td><input class="qty" value="${isNaN(it.qty) ? '' : it.qty}" data-f="qty"></td>
+      <td><input class="unit" value="${esc(it.unit || '')}" data-f="unit"></td>
       <td class="bc"></td>
-      ${po ? `<td><select data-f="po"><option value="-1">— not on order —</option>${poOpts}</select></td>${multiPO ? `<td>${esc(it.po?.orderNo)}</td>` : ''}<td class="num">${it.po ? it.po.qty : ''}</td><td>${esc(it.po?.code)}</td>` : ''}
+      ${po ? `<td><select data-f="po"><option value="-1">— not on order —</option>${poOpts}</select></td>${multiPO ? `<td>${esc(it.po?.orderNo)}</td>` : ''}<td class="num">${it.po ? `${it.po.qty} ${esc(it.po.unit || '')}` : ''}</td><td>${esc(it.po?.code)}</td>` : ''}
       <td>${esc(it.supplierCode || it.po?.supplierCode)}</td>
       <td class="notes">${esc(it.notes.join('; '))}</td>
     </tr>`).join('');
-  $('tblItems').innerHTML = `<thead><tr>${multiNote ? '<th>Saateleht</th>' : ''}<th>Pos</th><th>Nimetus</th><th>EAN</th><th>Kogus</th><th>Triipkood</th>${po ? `<th>PO rida</th>${multiPO ? '<th>Tellimus</th>' : ''}<th>Tellitud</th><th>Meie kood</th>` : ''}<th>Tarnija kood</th><th>Märkused</th></tr></thead><tbody>${rows}</tbody>`;
+  $('tblItems').innerHTML = `<thead><tr>${multiNote ? '<th>Saateleht</th>' : ''}<th>Pos</th><th>Nimetus</th><th>EAN</th><th>Kogus</th><th>Ühik</th><th>Triipkood</th>${po ? `<th>PO rida</th>${multiPO ? '<th>Tellimus</th>' : ''}<th>Tellitud</th><th>Meie kood</th>` : ''}<th>Tarnija kood</th><th>Märkused</th></tr></thead><tbody>${rows}</tbody>`;
   [...$('tblItems').querySelectorAll('tbody tr')].forEach(tr => {
     const it = rec.items[+tr.dataset.k];
     const sel = tr.querySelector('select'); if (sel) sel.value = String(it.poIdx ?? -1);
@@ -246,13 +251,13 @@ function render() {
   const L = [];
   const oc = multiPO ? [l => l.orderNo] : [];
   const oh = multiPO ? ['Tellimus'] : [];
-  const row = (l, q) => [...oc.map(f => f(l)), l.rea, l.name, l.ean, q, l.code, l.supplierCode];
+  const row = (l, q) => [...oc.map(f => f(l)), l.rea, l.name, l.ean, `${q} ${l.unit || ''}`.trim(), l.code, l.supplierCode];
   const head = q => [...oh, 'PO rida', 'Nimetus', 'EAN', q, 'Meie kood', 'Tarnija kood'];
   if (po && rec.missing.length) L.push(listTable(`Ordered but NOT on ${multiNote ? 'these delivery notes' : 'this delivery note'} (${rec.missing.length} lines, ${rec.missingQty} pcs)`, rec.missing.map(l => row(l, l.qty)), head('Tellitud')));
   if (po && rec.short.length) L.push(listTable(`Short-shipped (${rec.short.length} lines, ${rec.shortQty} pcs missing)`, rec.short.map(l => row(l, `${l.qty} → ${l.delivered}`)), head('Tellitud → tarnitud')));
   if (po && rec.over.length) L.push(listTable(`Delivered more than ordered (${rec.over.length} lines)`, rec.over.map(l => row(l, `${l.qty} → ${l.delivered}`)), head('Tellitud → tarnitud')));
   const extra = rec.items.filter(i => !i.po);
-  if (po && extra.length) L.push(listTable(`On the note but NOT on ${multiPO ? 'any order' : 'the order'} (${extra.length} lines)`, extra.map(i => [...(multiNote ? [rec.noteTotals[i.noteIdx].noteNo] : []), i.pos, i.name, i.ean, i.qty, i.supplierCode]), [...(multiNote ? ['Saateleht'] : []), 'Pos', 'Nimetus', 'EAN', 'Kogus', 'Tarnija kood']));
+  if (po && extra.length) L.push(listTable(`On the note but NOT on ${multiPO ? 'any order' : 'the order'} (${extra.length} lines)`, extra.map(i => [...(multiNote ? [rec.noteTotals[i.noteIdx].noteNo] : []), i.pos, i.name, i.ean, `${i.qty} ${i.unit || ''}`.trim(), i.supplierCode]), [...(multiNote ? ['Saateleht'] : []), 'Pos', 'Nimetus', 'EAN', 'Kogus', 'Tarnija kood']));
   $('lists').innerHTML = L.join('');
 
   $('raw').innerHTML = state.pagesText.map((t, i) => `<h4>${esc(state.labels?.[i] || 'Page ' + (i + 1))}</h4><pre>${esc(t)}</pre>`).join('');
@@ -269,6 +274,8 @@ $('tblItems').addEventListener('change', e => {
   if (el.dataset.f === 'qty') {
     const v = parseFloat(String(el.value).replace(',', '.'));
     item.qty = isNaN(v) ? NaN : v; item.qtyManual = true; item.qtyRaw = 'käsitsi';
+  } else if (el.dataset.f === 'unit') {
+    item.unit = el.value.trim();
   } else if (el.dataset.f === 'ean') {
     item.ean = el.value.replace(/\D/g, ''); item.eanFixedFrom = '';
     const pi = poIndexForEan(item.ean, state.po, state.note.notes[item.noteIdx || 0]?.orderNosOnNote || []);

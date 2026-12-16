@@ -61,8 +61,8 @@ function header(ws, rowNo, cols) {
 function comparisonBlock(ws, r, { po, rec, multiPO, multiNote }) {
   const line = (text, opts = {}) => { const c = ws.getCell(r, 2); c.value = text; c.font = { bold: !!opts.bold, color: opts.color ? { argb: opts.color } : undefined }; r++; return ws.getRow(r - 1); };
   const put = (row, l, qty) => {
-    row.getCell(3).value = l.ean; row.getCell(3).numFmt = '@'; row.getCell(4).value = qty;
-    row.getCell(6).value = l.rea; row.getCell(7).value = multiPO ? l.orderNo : l.code; row.getCell(8).value = l.supplierCode;
+    row.getCell(C('ean')).value = l.ean; row.getCell(C('ean')).numFmt = '@'; row.getCell(C('qty')).value = qty; row.getCell(C('unit')).value = l.unit || '';
+    row.getCell(C('rea')).value = l.rea; row.getCell(C('ref')).value = multiPO ? l.orderNo : l.code; row.getCell(C('sup')).value = l.supplierCode;
   };
   for (const o of rec.perOrder) {
     line(`VÕRDLUS OSTUTELLIMUSEGA ${o.orderNo}: tellitud ${o.lines} rida / ${o.qty} tk — tarnitud ${o.deliveredLines} rida / ${o.deliveredQty} tk. ${o.matches ? 'KLAPIB' : 'EI KLAPI'}.`, { bold: true, color: o.matches ? 'FF007A33' : 'FFC00000' });
@@ -90,13 +90,33 @@ function comparisonBlock(ws, r, { po, rec, multiPO, multiNote }) {
     line(`Saatelehel, kuid EI OLE ${multiPO ? 'ühelgi tellimusel' : 'tellimusel'} (${extra.length} rida):`, BOLD_OPT);
     for (const i of extra) {
       const row = line(`    ${multiNote ? `Saateleht ${rec.noteTotals[i.noteIdx].noteNo}, ` : ''}Pos ${i.pos}  ${i.name}`);
-      row.getCell(3).value = i.ean; row.getCell(3).numFmt = '@'; row.getCell(4).value = i.qty;
+      row.getCell(C('ean')).value = i.ean; row.getCell(C('ean')).numFmt = '@'; row.getCell(C('qty')).value = i.qty; row.getCell(C('unit')).value = i.unit || '';
     }
     r++;
   }
   return r;
 }
 const BOLD_OPT = { bold: true };
+
+// Column layout. C(key) -> 1-based column number. Pos, Nimetus, EAN, Kogus stay in A-D like the reference sheet.
+const COL_KEYS = ['pos', 'name', 'ean', 'qty', 'unit', 'bc', 'rea', 'ref', 'sup', 'ord', 'ordUnit', 'notes'];
+const C = k => COL_KEYS.indexOf(k) + 1;
+function COLS(po, multiPO) {
+  return [
+    { title: 'Pos', width: 7 },
+    { title: 'Nimetus', width: 44 },
+    { title: 'EAN', width: 16 },
+    { title: 'Kogus', width: 7 },
+    { title: 'Ühik', width: 6 },
+    { title: 'Triipkood', width: 30 },
+    { title: po ? 'PO rida' : '', width: 8, hide: !po },
+    { title: po ? (multiPO ? 'Tellimus' : 'Meie kood') : '', width: multiPO ? 12 : 10, hide: !po },
+    { title: 'Tarnija kood', width: 13 },
+    { title: po ? 'Tellitud' : '', width: 8, hide: !po },
+    { title: po ? 'Tell. ühik' : '', width: 7, hide: !po },
+    { title: 'Märkused', width: 36 },
+  ];
+}
 
 export async function buildWorkbook({ po, note, rec }) {
   const ExcelJS = window.ExcelJS;
@@ -105,18 +125,7 @@ export async function buildWorkbook({ po, note, rec }) {
   const multiNote = rec.noteTotals.length > 1;
   const multiPO = !!po && (po.orderNos || []).length > 1;
 
-  const cols = [
-    { title: 'Pos', width: 7 },
-    { title: 'Nimetus', width: 44 },
-    { title: 'EAN', width: 16 },
-    { title: 'Kogus', width: 7 },
-    { title: 'Triipkood', width: 30 },
-    { title: po ? 'PO rida' : '', width: 8, hide: !po },
-    { title: po ? (multiPO ? 'Tellimus' : 'Meie kood') : '', width: multiPO ? 12 : 10, hide: !po },
-    { title: 'Tarnija kood', width: 13 },
-    { title: po ? 'Tellitud' : '', width: 8, hide: !po },
-    { title: 'Märkused', width: 36 },
-  ];
+  const cols = COLS(po, multiPO);
   const setCols = ws => { ws.columns = cols.map(c => ({ width: c.width })); cols.forEach((c, i) => { if (c.hide) ws.getColumn(i + 1).hidden = true; }); };
 
   // Batch comparison sheet first, when several delivery notes are in one go
@@ -153,27 +162,26 @@ export async function buildWorkbook({ po, note, rec }) {
     ws.getCell('A3').font = { bold: true, size: 12 };
     let hdr = orderBarcodes(wb, ws, orders, 4) + 1;
     ws.getRow(hdr - 1).height = 7.5;
-    const cTitles = cols.map((c, i) => (i === 6 && po && !multiPO) ? { ...c, title: 'Meie kood' } : c);
-    header(ws, hdr, cTitles);
+    header(ws, hdr, cols);
     let r = hdr + 1;
     for (const it of items) {
       const row = ws.getRow(r);
       row.values = [
-        it.pos, it.name || it.po?.name || '', it.ean || '', isNaN(it.qty) ? null : it.qty, null,
+        it.pos, it.name || it.po?.name || '', it.ean || '', isNaN(it.qty) ? null : it.qty, it.unit || '', null,
         it.po?.rea || '', multiPO ? (it.po?.orderNo || '') : (it.po?.code || ''), it.supplierCode || it.po?.supplierCode || '',
-        it.po ? it.po.qty : null, it.notes.join('; '),
+        it.po ? it.po.qty : null, it.po?.unit || '', it.notes.join('; '),
       ];
       row.height = 30;
       row.eachCell({ includeEmpty: true }, (c, col) => {
-        c.alignment = { vertical: 'middle', wrapText: col === 2 || col === 10, horizontal: [1, 4, 6, 9].includes(col) ? 'center' : undefined };
+        c.alignment = { vertical: 'middle', wrapText: col === C('name') || col === C('notes'), horizontal: [C('pos'), C('qty'), C('unit'), C('rea'), C('ord'), C('ordUnit')].includes(col) ? 'center' : undefined };
         c.border = { bottom: THIN };
         if (it.check) c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFF2CC' } };
       });
-      ws.getCell(r, 3).numFmt = '@';
+      ws.getCell(r, C('ean')).numFmt = '@';
       const fmt = barcodeFormat(it.ean);
       if (fmt) {
         const id = wb.addImage({ base64: barcodePng(it.ean, fmt), extension: 'png' });
-        ws.addImage(id, { tl: { col: 4, row: r - 1 }, ext: { width: 1714320 * PX_PER_EMU, height: 333000 * PX_PER_EMU }, editAs: 'oneCell' });
+        ws.addImage(id, { tl: { col: C('bc') - 1, row: r - 1 }, ext: { width: 1714320 * PX_PER_EMU, height: 333000 * PX_PER_EMU }, editAs: 'oneCell' });
       }
       r++;
     }
