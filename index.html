@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Saatelehe kontroll</title>
+<title>Delivery note check</title>
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="style.css">
 <script src="lib/exceljs.min.js"></script>
@@ -12,27 +12,31 @@
 </head>
 <body>
 <header>
-  <h1>Saatelehe kontroll</h1>
-  <p class="sub">Delivery note → searchable, checked against the order, with scannable barcodes. Everything runs in this browser; no file is uploaded anywhere.</p>
+  <div class="langs" role="group" aria-label="Language / Keel">
+    <button type="button" class="lang" data-lang="en" title="English"><svg viewBox="0 0 60 30" width="30" height="15" aria-hidden="true"><clipPath id="ukS"><path d="M0,0v30h60V0z"/></clipPath><clipPath id="ukT"><path d="M30,15h30v15zv15H0zH0V0zV0h30z"/></clipPath><g clip-path="url(#ukS)"><path d="M0,0v30h60V0z" fill="#012169"/><path d="M0,0 60,30M60,0 0,30" stroke="#fff" stroke-width="6"/><path d="M0,0 60,30M60,0 0,30" clip-path="url(#ukT)" stroke="#C8102E" stroke-width="4"/><path d="M30,0v30M0,15h60" stroke="#fff" stroke-width="10"/><path d="M30,0v30M0,15h60" stroke="#C8102E" stroke-width="6"/></g></svg></button>
+    <button type="button" class="lang" data-lang="et" title="Eesti"><svg viewBox="0 0 33 21" width="30" height="19" aria-hidden="true"><rect width="33" height="7" fill="#0072CE"/><rect y="7" width="33" height="7" fill="#000"/><rect y="14" width="33" height="7" fill="#fff"/><rect width="33" height="21" fill="none" stroke="#bbb" stroke-width="0.6"/></svg></button>
+  </div>
+  <h1 data-i18n="title">Delivery note check</h1>
+  <p class="sub" data-i18n="sub"></p>
 </header>
 
 <main>
   <section class="inputs">
     <label class="drop" id="dropNote">
       <input type="file" id="fileNote" accept=".pdf,image/*" multiple hidden>
-      <strong>1. Delivery note scan(s)</strong>
-      <span>One or more saatelehed: PDFs or photos. Notes are told apart by their number.</span>
-      <em id="nameNote">Click or drop files here</em>
+      <strong data-i18n="noteTitle"></strong>
+      <span data-i18n="noteHelp"></span>
+      <em id="nameNote" data-i18n="noteDrop"></em>
     </label>
     <label class="drop" id="dropPO">
       <input type="file" id="filePO" accept=".pdf" multiple hidden>
-      <strong>2. Order(s) (PO PDF)</strong>
-      <span>Optional, one or more. Leave empty to just read the note(s), check totals and make barcodes</span>
-      <em id="namePO">Click or drop file here</em>
+      <strong data-i18n="poTitle"></strong>
+      <span data-i18n="poHelp"></span>
+      <em id="namePO" data-i18n="poDrop"></em>
     </label>
     <div class="go">
-      <button id="btnRun" disabled>Process</button>
-      <button id="btnReset" class="ghost">Clear</button>
+      <button id="btnRun" disabled data-i18n="run"></button>
+      <button id="btnReset" class="ghost" data-i18n="clear"></button>
     </div>
   </section>
 
@@ -43,20 +47,20 @@
 
   <section id="results" hidden>
     <div class="actions">
-      <button id="btnXlsx">Download Excel with barcodes</button>
-      <button id="btnPrint" class="ghost">Print / save as PDF</button>
+      <button id="btnXlsx" data-i18n="xlsx"></button>
+      <button id="btnPrint" class="ghost" data-i18n="print"></button>
     </div>
     <div id="summary"></div>
-    <h2>Delivery note lines <small>(edit quantity, EAN or order line if OCR got it wrong; yellow = please check)</small></h2>
+    <h2><span data-i18n="linesTitle"></span> <small data-i18n="linesHint"></small></h2>
     <div class="tablewrap"><table id="tblItems"></table></div>
     <div id="lists"></div>
     <details id="rawBox">
-      <summary>OCR text per page (for searching and spot checks)</summary>
+      <summary data-i18n="rawTitle"></summary>
       <div id="raw"></div>
     </details>
   </section>
 </main>
-<footer>Runs offline in the browser · OCR: Tesseract (Estonian, English, Finnish, German) · v0.1</footer>
+<footer><span data-i18n="footer"></span> · v0.2</footer>
 <script type="module" src="app.js"></script>
 </body>
 </html>

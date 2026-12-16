@@ -20,11 +20,12 @@ const codeKey = s => norm(s).replace(/[^0-9A-Z]/g, '').replace(/B/g, '8').replac
 // pages: [{ items: [{ str, x, y }] }]  (pdf.js text items; y grows upwards)
 export function parsePO(pages) {
   const all = pages.map(p => p.items.map(i => i.str).join(' ')).join('\n');
-  const orderNo = (all.match(/Ostutellimus\s+(\d{8,12})/) || [])[1] || '';
-  const date = (all.match(/Kuupäev\s+(\d{2}\.\d{2}\.\d{4})/) || [])[1] || '';
+  // Estonian and English versions of the order printout
+  const orderNo = (all.match(/(?:Ostutellimus|P\.?\s?O\.?\s?-?\s?No\.?|Purchase order|Order number)\s*:?\s+(\d{8,12})/i) || [])[1] || '';
+  const date = (all.match(/(?:Kuupäev|Order Date)\s+(\d{2}\.\d{2}\.\d{4})/i) || [])[1] || '';
   let supplier = '';
   const p0 = pages[0]?.items || [];
-  const hdr = p0.find(i => /Tellimuse saaja/.test(i.str));
+  const hdr = p0.find(i => /Tellimuse saaja|Order Recipient/i.test(i.str));
   if (hdr) {
     const below = p0.filter(i => Math.abs(i.x - hdr.x) < 5 && i.y < hdr.y && i.str.trim())
       .sort((a, b) => b.y - a.y)[0];
@@ -110,13 +111,13 @@ export function parseNum(s) {
 }
 
 // ---------------------------------------------------------------- Delivery note (OCR text)
-const UNIT_RE = /^(tk\.?|tk|tk,|pc|pcs|pce|kpl|tükk|st|stk|pk|pak|pakk|pkt|kmpl|kompl|set|cll|colli|kolli|karp|kast|box|ctn|ct|crt|rl|rull|paar|kg|m|m2|l)$/i;
+const UNIT_RE = /^(tk\.?|tk|tk,|pc|pcs|pce|kpl|tükk|st|stk|pk|pak|pakk|pkt|kmpl|kompl|set|cll|colli|kolli|karp|kast|box|ctn|ct|crt|rl|rol|roll|rull|paar|kg|m|m2|l)$/i;
 // unit families, so "tk" on the note and "PCE" on the order count as the same unit
 const UNIT_FAMILY = { tk: 'tk', pc: 'tk', pcs: 'tk', pce: 'tk', kpl: 'tk', tükk: 'tk', st: 'tk', stk: 'tk',
   pk: 'pakk', pak: 'pakk', pakk: 'pakk', pkt: 'pakk', cll: 'colli', colli: 'colli', kolli: 'colli',
-  kmpl: 'kmpl', kompl: 'kmpl', set: 'kmpl', karp: 'karp', kast: 'karp', box: 'karp', ctn: 'karp', ct: 'karp', crt: 'karp', rl: 'rull', rull: 'rull' };
+  kmpl: 'kmpl', kompl: 'kmpl', set: 'kmpl', karp: 'karp', kast: 'karp', box: 'karp', ctn: 'karp', ct: 'karp', crt: 'karp', rl: 'rull', rol: 'rull', roll: 'rull', rull: 'rull' };
 export function unitFamily(u) { const k = String(u || '').toLowerCase().replace(/[.,:;]$/, ''); return k ? (UNIT_FAMILY[k] || k) : ''; }
-const cleanUnit = u => String(u || '').replace(/[.,:;]$/, '');
+const cleanUnit = u => String(u || '').replace(/^[\/|(]+/, '').replace(/[.,:;]$/, '');
 
 function buildIndex(po) {
   const byEan = new Map(), byCode = new Map();
@@ -194,7 +195,7 @@ function isGarbage(seg) {
   return good / ns.length < 0.6 || /[—_=“”«»$€]{2,}/.test(t) || /—/.test(t);
 }
 
-const HEADER_RE = /(Saateleht|Lehek|Kuupäev|Nimetus|Tellimisnr|EAN kood|Mõõtühik|Kogus|Ribakood|Artikkel|Tootekood|Kirjeldus|Pakkide|kokku|KMKR|Reg\.|Pakendi|Telefon|Pank|Bank|IBAN|Saaja|Saatja|aadress|TELLIMUS|Märkused|Kliendi)/i;
+const HEADER_RE = /(Saateleht|Lehek|Kuupäev|Nimetus|Tellimisnr|EAN kood|Mõõtühik|Kogus|Ribakood|Artikkel|Tootekood|Kirjeldus|Pakkide|kokku|KMKR|Reg\.|Pakendi|Telefon|Pank\b|Bank\s*:|IBAN|Saaja|Saatja|aadress|TELLIMUS|Märkused|Kliendi)/i;
 
 const COMPANY_RE = /\b(OÜ|OU|UÜ|AS|SIA|GmbH|Ltd|Oy|AB)\b/;
 
@@ -209,6 +210,7 @@ export function parseNote(pagesText, po) {
   const poNos = po ? (po.orderNos || [po.orderNo]) : [];
   meta.customerOrderNo = orders.find(o => poNos.includes(o)) || orders[0] || '';
   meta.orderNosOnNote = [...new Set(orders)];
+  meta.orderCounts = {}; orders.forEach(o => meta.orderCounts[o] = (meta.orderCounts[o] || 0) + 1);
   const sm = text.match(/TELLIMUS\s+NR\.?\s*(\d{6,12})/i);
   if (sm) meta.supplierOrderNo = sm[1];
   const tl = text.match(/Artik\w*\s+kokku\W*\s*([\d][\d\s.,]*)/i);
@@ -219,8 +221,10 @@ export function parseNote(pagesText, po) {
   const items = [];
   let cur = null, pendingLine = null;
   const lines = text.split('\n');
+  const pageOfLine = [];
+  pagesText.forEach((t, pi) => t.split('\n').forEach(() => pageOfLine.push(pi)));
   for (let li = 0; li < lines.length; li++) {
-    const line = lines[li].replace(/\s+$/, '');
+    const line = lines[li].replace(/\s+$/, '').replace(/(\d)['"’”‘“`´]+ ?(?=\d)/g, '$1').replace(/\b(\d)['"’”‘“`´]?\/(\d{11})\b/g, '$17$2');
     if (!line.trim()) { continue; }
     // ---- anchors: EAN tokens and supplier-code tokens
     const anchors = [];
@@ -237,10 +241,22 @@ export function parseNote(pagesText, po) {
     }
     if (!anchors.length) {
       // a "pos  code  name  qty unit" line whose EAN is on the next line (no PO to recognise the code)
+      // or "CODE  name  weight  qty UNIT ..." with the EAN (and maybe an order number) on the lines below
       const pm = line.match(/^\s*(\d{2,6})\s+(\S+)\s+(.*)$/);
-      if (pm) {
-        const q0 = extractQty(line);
-        if (!isNaN(q0.qty)) { pendingLine = { li, line, q: q0 }; if (cur) cur.closed = true; continue; }
+      const q0 = extractQty(line);
+      const letters = (line.match(/[A-Za-zÕÄÖÜõäöü]/g) || []).length;
+      // a code split by OCR ("AX973 1440") counts as one token
+      const tt = line.trim().split(/\s+/);
+      const t0 = /^[A-Z]{1,3}\d{2,}$/.test(tt[0] || '') && /^\d{2,5}$/.test(tt[1] || '') && (tt[0] + tt[1]).length >= 8 && (tt[0] + tt[1]).length <= 10
+        ? tt[0] + tt[1] : (tt[0] || '');
+      const codeFirst = t0.length >= 6 && (t0.match(/\d/g) || []).length >= 3 && /^[A-Z0-9][A-Z0-9\-\/.]+$/.test(t0) && !/^\d+x\d+/i.test(t0);
+      if (!isNaN(q0.qty) && ((pm && q0.cut > line.search(/\S/)) || (codeFirst && q0.unit && letters >= 4 && !HEADER_RE.test(line)))) {
+        pendingLine = { li, line, q: q0, pos: !!pm, orderHint: orderHintOf(line) };
+        if (cur) cur.closed = true; continue;
+      }
+      if (pendingLine && li - pendingLine.li <= 3) {
+        const oh = orderHintOf(line);
+        if (oh && !pendingLine.orderHint) pendingLine.orderHint = oh;
       }
       // continuation of the previous item's name?
       if (cur && !cur.closed) {
@@ -269,18 +285,29 @@ export function parseNote(pagesText, po) {
     // same PO line as the current open item (e.g. a code line followed by an EAN line) -> merge
     if (cur && poIdx >= 0 && cur.poIdx === poIdx && li - cur.lineNo <= 2) {
       if (eanA && !cur.ean) Object.assign(cur, { ean: eanA.ean, eanFixedFrom: eanA.fixed ? eanA.from : '' });
+      if (eanA && cur.ean && eanA.ean !== cur.ean && eanA.poIdx === poIdx && !eanA.fixed) cur.ean = eanA.ean;
       if (isNaN(cur.qty) && !isNaN(q.qty)) Object.assign(cur, { qty: q.qty, qtyRaw: q.raw, unit: cleanUnit(q.unit) });
+      const oh = orderHintOf(line);
+      if (oh && !cur.orderHint) cur.orderHint = oh;
       cur.lineNo = li;
       continue;
     }
-    if (isNaN(q.qty) && poIdx < 0 && eanA && pendingLine && li - pendingLine.li <= 2 && eanValid(eanA.ean)) {
-      // EAN-only line right under a "pos code name qty unit" line: they are one item
-      const pl = pendingLine.line, pq = pendingLine.q; pendingLine = null;
-      const nm = pl.slice(0, pq.cut >= 0 ? pq.cut : pl.length).replace(/^\s*\d{2,6}\s+\S+\s+/, '')
-        .split(/\s{2,}/).filter(x => !isGarbage(x)).join(' ').replace(/\s+/g, ' ').trim();
-      const code = (pl.match(/^\s*\d{2,6}\s+(\S+)/) || [])[1] || '';
-      cur = { lineNo: li, raw: pl.trim() + ' / ' + line.trim(), name: nm, nameExtra: [], ean: eanA.ean, eanFixedFrom: '',
-        eanValid: true, supplierCode: /\d/.test(code) ? code : '', qty: pq.qty, qtyRaw: pq.raw, unit: cleanUnit(pq.unit), poIdx: -1, matchBy: '', closed: true };
+    if (isNaN(q.qty) && pendingLine && li - pendingLine.li <= 3 && (poIdx >= 0 || (eanA && eanValid(eanA.ean))) && !HEADER_RE.test(line)
+        && !(cur && poIdx >= 0 && cur.poIdx === poIdx && cur.lineNo > pendingLine.li)) {
+      // code/EAN line under an item line that has the name and quantity: they are one item
+      const P = pendingLine, pl = P.line, pq = P.q; pendingLine = null;
+      const lead = P.pos ? /^\s*\d{2,6}\s+(\S+)\s+/ : /^\s*([A-Z]{1,3}\d{2,}\s\d{2,5}(?=\s)|[A-Z0-9][A-Z0-9\-\/.]{3,})\s+/;
+      const cm = pl.match(lead);
+      const code = cm && /\d/.test(cm[1]) ? cm[1].replace(/\s/g, '') : '';
+      const nm = pl.slice(0, pq.cut >= 0 ? pq.cut : pl.length).replace(cm ? cm[0] : '', '')
+        .replace(/\s+\d+(?:[.,]\d+)?\s*kg\b.*$/i, '')
+        .split(/\s{2,}/).filter(x => !isGarbage(x)).join(' ').replace(/^[—\-–\s]+/, '').replace(/\s+/g, ' ').trim();
+      const orderHint = P.orderHint || orderHintOf(line);
+      cur = { lineNo: li, raw: pl.trim() + ' / ' + line.trim(), name: nm, nameExtra: [],
+        ean: eanA ? eanA.ean : '', eanFixedFrom: eanA && eanA.fixed ? eanA.from : '', eanValid: eanA ? eanValid(eanA.ean) : null,
+        supplierCode: code, qty: pq.qty, qtyRaw: pq.raw, unit: cleanUnit(pq.unit), colliFix: pq.colliFix, orderHint,
+        poIdx, matchBy: poIdx < 0 ? '' : (eanA && eanA.poIdx >= 0 ? 'EAN' : 'kood'), closed: true };
+      cur.page = pageOfLine[P.li];
       items.push(cur);
       continue;
     }
@@ -296,10 +323,11 @@ export function parseNote(pagesText, po) {
       ean: eanA ? eanA.ean : '', eanFixedFrom: eanA && eanA.fixed ? eanA.from : '',
       eanValid: eanA ? eanValid(eanA.ean) : null,
       supplierCode: codeA ? codeA.raw.replace(/\/$/, '') : '',
-      qty: q.qty, qtyRaw: q.raw, unit: cleanUnit(q.unit),
+      qty: q.qty, qtyRaw: q.raw, unit: cleanUnit(q.unit), colliFix: q.colliFix,
       poIdx, matchBy: poIdx < 0 ? '' : (eanA && eanA.poIdx >= 0 ? 'EAN' : 'tarnija kood'),
       closed: false,
     };
+    cur.page = pageOfLine[li];
     items.push(cur);
   }
   // Note lines without codes: try to place lines that look like "name ... unit qty"
@@ -324,25 +352,97 @@ export function parseNote(pagesText, po) {
     const m = tok.match(/^(\d)([47+fF]\S*)$/);
     if (m) it.tickGuess = +m[1];
   }
-  return { meta, items };
+  // Scanned bundles often hold more than the delivery note: invoice pages and second copies.
+  // 1) if the bundle has delivery/packing pages, lines found on invoice-only pages are left out;
+  // 2) a page whose lines are exactly the same as an earlier page's is a copy and is left out.
+  const INVOICE_RE = /\b(INVOICE|FACTUUR|RECHNUNG|FACTURE|LASKU|FAKTURA|ARVE NR|Arve:)\b/i;
+  const DELIVERY_RE = /(PAKBON|PACKING\s?LIST|PACKINGLIST|LIEFERSCHEIN|SAATELEH|DELIVERY\s?NOTE|L[ÄA]HETE|COLLISAGE|SAATEKIRI|F[ÖO]LJESEDEL)/i;
+  // a page with neither word is a continuation of the page before it
+  const pageType = [];
+  pagesText.forEach((t, i) => pageType.push(DELIVERY_RE.test(t) ? 'delivery' : INVOICE_RE.test(t) ? 'invoice' : (pageType[i - 1] || 'other')));
+  meta.skipped = [];
+  let kept = items;
+  if (pageType.includes('delivery') && pageType.includes('invoice')) {
+    const inv = new Set(pageType.map((t, i) => t === 'invoice' ? i : -1).filter(i => i >= 0));
+    const n = kept.filter(it => inv.has(it.page)).length;
+    if (n) meta.skipped.push({ reason: 'invoice', pages: [...inv].map(i => i + 1), lines: n });
+    kept = kept.filter(it => !inv.has(it.page));
+  }
+  const sig = new Map();
+  const copies = [];
+  for (let pi = 0; pi < pagesText.length; pi++) {
+    const its = kept.filter(it => it.page === pi);
+    if (!its.length) continue;
+    const key = its.map(it => `${it.ean || it.supplierCode}:${it.qty}`).join('|');
+    if (sig.has(key)) copies.push({ page: pi + 1, of: sig.get(key) + 1, lines: its.length });
+    else sig.set(key, pi);
+  }
+  if (copies.length) {
+    const drop = new Set(copies.map(c => c.page - 1));
+    meta.skipped.push({ reason: 'copy', pages: copies.map(c => c.page), of: copies.map(c => c.of), lines: kept.filter(it => drop.has(it.page)).length });
+    kept = kept.filter(it => !drop.has(it.page));
+  }
+  // snap OCR-damaged order numbers on lines to a known order that differs by one digit
+  const known = po?.orderNos?.length ? po.orderNos : (meta.orderNosOnNote || []);
+  for (const it of kept) {
+    if (!it.orderHint || known.includes(it.orderHint)) continue;
+    const diff = o => o.length === it.orderHint.length ? [...o].filter((ch, i) => ch !== it.orderHint[i]).length : 99;
+    let near = known.filter(o => diff(o) === 1);
+    // ambiguous or too damaged: prefer the orders that actually list this article
+    const own = po ? known.filter(o => po.lines.some(l => l.orderNo === o && ((it.ean && l.ean === it.ean) || (it.poIdx >= 0 && po.lines[it.poIdx] === l)))) : [];
+    if (near.length !== 1) near = (near.length ? near : known.filter(o => diff(o) <= 2)).filter(o => own.includes(o));
+    if (near.length === 1) it.orderHint = near[0];
+  }
+  return { meta, items: kept };
 }
 
-function extractQty(after) {
+// order number printed on an item's line ("1670946 4501687924"); OCR sometimes misreads the leading 4
+function orderHintOf(line) {
+  const m = line.match(/(?<![\d])[0-9]5\d{8}(?!\d)/) || line.replace(/(\d) (?=\d)/g, '$1').match(/(?<![\d])45\d{8}(?!\d)/);
+  return m ? '4' + m[0].slice(1) : '';
+}
+
+export function extractQty(after) {
   // tokens with positions
   const toks = []; const re = /\S+/g; let m;
   while ((m = re.exec(after))) toks.push({ s: m[0], i: m.index });
   let ui = -1;
-  for (let k = toks.length - 1; k >= 0; k--) if (UNIT_RE.test(toks[k].s.replace(/[,:;]$/, ''))) { ui = k; break; }
+  for (let k = toks.length - 1; k >= 0; k--) if (UNIT_RE.test(toks[k].s.replace(/^[\/|(]+/, '').replace(/[,:;]$/, ''))) { ui = k; break; }
   toks.forEach(t => { const c = t.s.replace(/^[«»"'‘’“”*.:;,|]+/, ''); t.i += t.s.length - c.length; t.s = c.replace(/(\d)[°º'’"”*:;,|»«]+$/, '$1'); });
-  const lead = s => { const mm = s.match(/^(\d+(?:[.,]\d+)?)/); return mm ? mm[1] : null; };
+  const lead = s => { const mm = s.match(/^(\d{1,5}(?:[.,]\d+)?)(?!\d)/); return mm ? mm[1] : null; };
   if (ui >= 0) {
+    // "96 PCS 0,65" / "2 PC": a whole number right before the unit wins (skip stray punctuation)
+    // ...but only when the unit is not simply followed by the quantity ("tk. 2", "tk 1 +")
+    let b = ui - 1; while (b >= 0 && /^[^0-9A-Za-z]+$/.test(toks[b].s)) b--;
+    const nAfter = toks.slice(ui + 1).filter(t => /^\d+(?:[.,]\d+)?$/.test(t.s)).length;
+    const afterIsPrice = toks[ui + 1] && /^\d+[.,]\d{2}$/.test(toks[ui + 1].s);
+    const bm = b >= 0 ? toks[b].s.match(/^[()\[{“"]*(\d{1,3}[.,]\d{3}|\d{1,5})[)\]}!,.?'"”’]{0,2}$/) : null;
+    if (bm) bm[1] = bm[1].replace(/[.,](?=\d{3}$)/, '');
+    if (bm && (nAfter >= 2 || afterIsPrice || !toks[ui + 1])) {
+      // packing lists print "colli x content" after the quantity: use it to catch misread quantities
+      const after = toks.slice(ui + 1).map(t => t.s).join(' ');
+      const cx = after.match(/(\d{1,3})\s*[xX×]\s*(\d{1,4})\s*$/);
+      if (cx && +cx[1] * +cx[2] !== +bm[1]) {
+        const prod = +cx[1] * +cx[2], rd = String(+bm[1]), ps = String(prod);
+        // only trust the package count when it differs from the read quantity by one digit
+        const oneDigit = rd.length === ps.length && [...rd].filter((ch, i) => ch !== ps[i]).length === 1;
+        return { qty: oneDigit ? prod : +bm[1], raw: toks.slice(b, ui + 1).map(t => t.s).join(' ') + ' ' + after, cut: toks[b].i, unit: toks[ui].s, colliFix: { read: +bm[1], colli: +cx[1], per: +cx[2], applied: oneDigit } };
+      }
+      return { qty: parseNum(bm[1]), raw: toks.slice(b, ui + 1).map(t => t.s).join(' ') + ' ' + toks.slice(ui + 1).map(t => t.s).join(' '), cut: toks[b].i, unit: toks[ui].s };
+    }
     const nx = toks[ui + 1];
     if (nx && lead(nx.s)) {
       const rest = toks.slice(ui + 1).map(t => t.s).join(' ');
       return { qty: parseNum(lead(nx.s)), raw: rest, cut: toks[ui].i, unit: toks[ui].s };
     }
     const pv = toks[ui - 1];
-    if (pv && /^\d+(?:[.,]\d+)?$/.test(pv.s)) return { qty: parseNum(pv.s), raw: pv.s + ' ' + toks[ui].s, cut: pv.i, unit: toks[ui].s };
+    if (pv && /^\d{1,5}(?:[.,]\d+)?$/.test(pv.s)) return { qty: parseNum(pv.s), raw: pv.s + ' ' + toks[ui].s, cut: pv.i, unit: toks[ui].s };
+  }
+  // unit unreadable, but "qty ... colli x content" still adds up (packing lists)
+  const nums = toks.map((t, k) => ({ k, n: /^\d{1,5}$/.test(t.s) ? +t.s : NaN })).filter(x => !isNaN(x.n)).slice(-3);
+  if (nums.length === 3 && nums[0].n === nums[1].n * nums[2].n && nums[0].n > 1) {
+    const k = nums[0].k;
+    return { qty: nums[0].n, raw: toks.slice(k).map(t => t.s).join(' '), cut: toks[k].i, unit: '' };
   }
   for (let k = toks.length - 1; k >= 0; k--) {
     const s = toks[k].s;
@@ -399,7 +499,7 @@ export function reconcile(note, po, links = {}) {
       const base = po.lines[it.poIdx];
       const cands = po.lines.map((l, i) => i).filter(i => same(po.lines[i], base));
       if (cands.length > 1) {
-        const onNote = metas[it.noteIdx]?.orderNosOnNote || [];
+        const onNote = it.orderHint ? [it.orderHint] : (metas[it.noteIdx]?.orderNosOnNote || []);
         cands.sort((a, b) => (onNote.includes(po.lines[b].orderNo) - onNote.includes(po.lines[a].orderNo)) || ((open[b] > 0) - (open[a] > 0)));
         it.poIdx = cands[0];
       }
@@ -416,7 +516,10 @@ export function reconcile(note, po, links = {}) {
       if (best >= 0 && bs >= 0.45) {
         it.suggestIdx = best; it.suggestScore = bs;
         const l = po.lines[best];
-        if (bs >= 0.5) {
+        // a valid EAN of its own that differs from the order line: only link on a strong name match or equal quantity
+        const eanClash = it.ean && eanValid(it.ean) && l.ean && l.ean !== it.ean;
+        const need = eanClash && it.qty !== l.qty ? 0.75 : 0.5;
+        if (bs >= need) {
           it.poIdx = best; it.matchBy = 'nimi'; claimed.add(best); it.check = true;
           it.notes.push(`Seotud nime järgi tellimuse reaga ${l.rea} (${Math.round(bs * 100)}%)` + (l.ean && it.ean && l.ean !== it.ean ? `, tellimuse EAN ${l.ean} on erinev` : '') + ' – KONTROLLI');
         } else {
@@ -428,6 +531,12 @@ export function reconcile(note, po, links = {}) {
   for (const it of items) {
     const pl = it.poIdx >= 0 ? po.lines[it.poIdx] : null;
     it.po = pl;
+    if (it.colliFix && !it.qtyManual) {
+      const f = it.colliFix;
+      it.notes.push(f.applied ? `Kogus loetud kui ${f.read}, pakkide järgi ${f.colli} × ${f.per} = ${it.qty} – KONTROLLI`
+        : `Pakkide järgi ${f.colli} × ${f.per} = ${f.colli * f.per}, kogus ${it.qty} – KONTROLLI`);
+      it.check = true;
+    }
     if (pl) {
       if (it.matchBy !== 'nimi' && !it.ean && pl.ean) { it.ean = pl.ean; it.eanValid = eanValid(pl.ean); it.notes.push('EAN tellimuselt'); }
       if (!it.supplierCode && pl.supplierCode) it.supplierCode = pl.supplierCode;
@@ -495,7 +604,12 @@ export function reconcile(note, po, links = {}) {
   const poQty = po ? po.lines.reduce((s, l) => s + (l.qty || 0), 0) : 0;
   const poNos = po ? (po.orderNos || [po.orderNo]) : [];
   const ordersOnNotes = [...new Set(metas.flatMap(m => m.orderNosOnNote || []))];
-  const unknownOrders = po ? ordersOnNotes.filter(o => !poNos.includes(o)) : [];
+  // an order number seen rarely (vs. a much more frequent uploaded order 1–2 digits away) from an uploaded order is most likely an OCR misread
+  const cnt = o => metas.reduce((a, m) => a + ((m.orderCounts || {})[o] || 0), 0);
+  const digitsOff = (a, b) => a.length === b.length ? [...a].filter((ch, i) => ch !== b[i]).length : 99;
+  const misread = o => po && poNos.some(p => digitsOff(o, p) <= 2 && cnt(o) <= Math.max(2, 0.2 * cnt(p)));
+  const unknownOrders = po ? ordersOnNotes.filter(o => !poNos.includes(o) && !misread(o)) : [];
+  const misreadOrders = po ? ordersOnNotes.filter(o => !poNos.includes(o) && misread(o)) : [];
   const orderOk = unknownOrders.length === 0;
   // per order summary
   const perOrder = poNos.map(o => {
@@ -510,7 +624,7 @@ export function reconcile(note, po, links = {}) {
   });
   return {
     unitDiff: items.filter(i => i.unitDiff).length,
-    items, missing, short, over, totals, noteTotals, perOrder, unknownOrders, ordersOnNotes,
+    items, missing, short, over, totals, noteTotals, perOrder, unknownOrders, misreadOrders, ordersOnNotes,
     poTotals: po ? { lines: po.lines.length, qty: poQty } : null,
     matches: po ? (missing.length === 0 && short.length === 0 && over.length === 0 && items.every(i => i.po)) : null,
     orderOk,

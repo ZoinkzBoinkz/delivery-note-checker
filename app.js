@@ -1,7 +1,8 @@
 import * as pdfjsLib from './lib/pdfjs/pdf.min.mjs';
 import { parsePO, parseNote, reconcile, eanValid, poIndexForEan, itemsToText, mergePOs, combineNotes, noteNumberOf } from './core.js';
-import { cleanForOcr } from './preprocess.js';
+import { cleanForOcr, looksSideways, rotateImage } from './preprocess.js';
 import { buildWorkbook, barcodeSvg, barcodeFormat } from './xlsx.js';
+import { t, setLang, getLang, applyStatic } from './i18n.js';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = new URL('./lib/pdfjs/pdf.worker.min.mjs', import.meta.url).href;
 const PDF_OPTS = { wasmUrl: new URL('./lib/pdfjs/wasm/', import.meta.url).href, isEvalSupported: false };
@@ -22,12 +23,16 @@ wireDrop('dropNote', 'fileNote', files => {
   // a PO dropped onto the note box by mistake: route it
   const pos = files.filter(f => /\bPO\b|order|tellimus/i.test(f.name) && /\.pdf$/i.test(f.name) && files.length > 1);
   if (pos.length) { addPOs(pos); files = files.filter(f => !pos.includes(f)); }
-  state.noteFiles = files; $('nameNote').textContent = files.map(f => f.name).join(', ') || 'Click or drop files here'; updateBtn();
+  state.noteFiles = files; showNames(); updateBtn();
 });
 wireDrop('dropPO', 'filePO', files => { state.poFiles = []; addPOs(files); });
 function addPOs(files) {
   state.poFiles.push(...files.filter(f => /\.pdf$/i.test(f.name) || f.type === 'application/pdf'));
-  $('namePO').textContent = state.poFiles.map(f => f.name).join(', ') || 'Click or drop file(s) here'; updateBtn();
+  showNames(); updateBtn();
+}
+function showNames() {
+  $('nameNote').textContent = state.noteFiles.map(f => f.name).join(', ') || t('noteDrop');
+  $('namePO').textContent = state.poFiles.map(f => f.name).join(', ') || t('poDrop');
 }
 function updateBtn() { $('btnRun').disabled = !state.noteFiles.length; }
 $('btnReset').onclick = () => location.reload();
@@ -36,8 +41,17 @@ $('btnReset').onclick = () => location.reload();
 function progress(frac, text) {
   $('progress').hidden = false;
   $('barFill').style.width = Math.round(frac * 100) + '%';
-  if (text) $('status').textContent = text;
+  if (text) { state.statusText = typeof text === 'function' ? text : () => text; $('status').textContent = state.statusText(); }
 }
+
+// ------------------------------------------------------------------ language
+function switchLang(l) {
+  setLang(l); applyStatic(); showNames();
+  if (state.statusText && !$('progress').hidden) $('status').textContent = state.statusText();
+  if (state.note && !$('results').hidden) render();
+}
+document.querySelectorAll('[data-lang]').forEach(b => b.addEventListener('click', () => switchLang(b.dataset.lang)));
+applyStatic(); showNames();
 
 // ------------------------------------------------------------------ OCR
 let workerPromise = null;
@@ -95,8 +109,15 @@ async function imageToCanvas(file) {
   return [{ canvas: c, label: file.name }];
 }
 
+function imageDataToCanvas(r) {
+  const c = document.createElement('canvas');
+  c.width = r.width; c.height = r.height;
+  c.getContext('2d', { willReadFrequently: true }).putImageData(new ImageData(r.data, r.width, r.height), 0, 0);
+  return c;
+}
+
 async function ocrNote(files) {
-  progress(0.02, 'Reading files…');
+  progress(0.02, () => t('readingFiles'));
   const pages = [];
   for (const f of files) {
     const isPdf = /\.pdf$/i.test(f.name) || f.type === 'application/pdf';
@@ -110,15 +131,32 @@ async function ocrNote(files) {
     const pg = pages[i];
     if (pg.text != null) { texts.push(pg.text); continue; }
     if (!worker) {
-      progress(0.05, 'Loading OCR engine (first time can take a little while)…');
+      progress(0.05, () => t('loadingOcr'));
       worker = await getWorker();
     }
-    progress(0.08 + 0.9 * i / pages.length, `OCR page ${i + 1} of ${pages.length}…`);
-    const ctx = pg.canvas.getContext('2d', { willReadFrequently: true });
-    const img = ctx.getImageData(0, 0, pg.canvas.width, pg.canvas.height);
+    progress(0.08 + 0.9 * i / pages.length, () => t('ocrPage', i + 1, pages.length));
+    let canvas = pg.canvas;
+    let ctx = canvas.getContext('2d', { willReadFrequently: true });
+    let img = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    const orig = new ImageData(new Uint8ClampedArray(img.data), img.width, img.height);
     cleanForOcr(img);
-    ctx.putImageData(img, 0, 0);
-    const { data } = await worker.recognize(pg.canvas);
+    if (looksSideways(img).sideways) {
+      // page printed sideways: try both quarter turns on a strip and keep the one the OCR reads best
+      progress(0.08 + 0.9 * i / pages.length, () => t('ocrTurn', i + 1, pages.length));
+      let best = null;
+      for (const deg of [90, 270]) {
+        const r = rotateImage(orig, deg);
+        cleanForOcr(r);   // clean after turning: table rules and barcode digits come out better
+        const c = imageDataToCanvas(r);
+        const rect = { left: 0, top: Math.round(r.height * 0.3), width: r.width, height: Math.round(r.height * 0.2) };
+        const { data } = await worker.recognize(c, { rectangle: rect });
+        if (!best || data.confidence > best.conf) best = { conf: data.confidence, r, deg };
+      }
+      img = best.r; canvas = imageDataToCanvas(img); ctx = canvas.getContext('2d', { willReadFrequently: true });
+      pg.rotated = best.deg; pg.label += ` (${best.deg}°)`;
+    }
+    ctx.putImageData(img instanceof ImageData ? img : new ImageData(img.data, img.width, img.height), 0, 0);
+    const { data } = await worker.recognize(canvas);
     texts.push(data.text);
   }
   return { texts, labels: pages.map(p => p.label), pageSrc: pages.map(p => ({ file: p.file, pdf: p.pdf })) };
@@ -143,9 +181,9 @@ $('btnRun').onclick = async () => {
     if (state.poFiles.length) {
       const pos = [];
       for (const [i, f] of state.poFiles.entries()) {
-        progress(0.01, `Reading order PDF ${i + 1} of ${state.poFiles.length}…`);
+        progress(0.01, () => t('readingPO', i + 1, state.poFiles.length));
         const po = await readPO(f);
-        if (po.lines.length) pos.push(po); else warn.push(`No order lines found in ${f.name}, skipped.`);
+        if (po.lines.length) pos.push(po); else warn.push(() => t('noPOLines', f.name));
       }
       state.po = mergePOs(pos);
     }
@@ -165,14 +203,31 @@ $('btnRun').onclick = async () => {
       else { last.pages.push(i); if (!last.no) last.no = no; }
     });
     state.groups = groups;
-    state.note = combineNotes(groups.map(g => parseNote(g.pages.map(i => texts[i]), state.po)));
-    progress(1, `Done: ${state.note.items.length} lines read from ${texts.length} page(s), ${groups.length} delivery note(s)${state.po ? `, ${state.po.orderNos.length} order(s)` : ''}. ${warn.join(' ')}`);
+    const parsed = groups.map(g => parseNote(g.pages.map(i => texts[i]), state.po));
+    // pages left out (invoice pages next to a packing list, second copies), numbered as in the upload
+    const skipped = [];
+    parsed.forEach((n, gi) => (n.meta.skipped || []).forEach(sk => {
+      const pg = sk.pages.map(p => groups[gi].pages[p - 1] + 1);
+      skipped.push(() => t(sk.reason === 'invoice' ? 'skippedInvoice' : 'skippedCopy', pg.length, pageList(pg)));
+    }));
+    state.skipped = skipped;
+    const turned = state.labels.filter(l => /\(\d+°\)$/.test(l)).length;
+    if (turned) skipped.push(() => t('turned', turned));
+    state.note = combineNotes(parsed);
+    const nLines = state.note.items.length, nPages = texts.length, nNotes = groups.length, nOrders = state.po ? state.po.orderNos.length : null;
+    progress(1, () => [t('done', nLines, nPages, nNotes, nOrders), ...skipped.map(f => f()), ...warn.map(f => f())].join(' '));
     render();
   } catch (e) {
     console.error(e);
-    progress(0, 'Error: ' + (e && e.message || e));
+    progress(0, t('error') + (e && e.message || e));
   } finally { $('btnRun').disabled = false; }
 };
+function pageList(pg) {
+  // 1,2,3,5 -> "1–3, 5"
+  const out = []; let a = pg[0], b = pg[0];
+  for (const p of [...pg.slice(1), null]) { if (p === b + 1) { b = p; continue; } out.push(a === b ? `${a}` : `${a}–${b}`); a = b = p; }
+  return t('pageAbbr') + ' ' + out.join(', ');
+}
 function alertBox(msg) { $('status').textContent = msg; }
 
 // ------------------------------------------------------------------ render
@@ -192,39 +247,42 @@ function render() {
   const cards = [];
   // delivery notes
   cards.push(`<div class="card ${rec.noteTotals.some(t => t.linesOk === false || t.qtyOk === false) ? 'bad' : rec.noteTotals.every(t => t.noteLines != null) ? 'ok' : 'warn'}">
-    <h3>${multiNote ? "Delivery notes and their own totals" : "Delivery note and its own totals"}</h3>
-    ${rec.noteTotals.map(t => `<div><b>${esc(t.noteNo || '(no number)')}</b> ${esc(t.date || '')}: ${t.lines} lines / ${t.qty} pcs
-      ${t.noteLines != null || t.noteQty != null ? ` · printed ${t.noteLines ?? '?'} ${tick(t.linesOk)} / ${t.noteQty ?? '?'} ${tick(t.qtyOk)}` : ' · no totals printed'}</div>`).join('')}
-    ${multiNote ? `<div class="big">Total ${rec.totals.lines} lines / ${rec.totals.qty} pcs</div>` : ''}</div>`);
+    <h3>${t(multiNote ? 'notesCardMulti' : 'notesCard')}</h3>
+    ${rec.noteTotals.map(nt => `<div><b>${esc(nt.noteNo || t('noNumber'))}</b> ${esc(nt.date || '')}: ${t('linesPcs', nt.lines, nt.qty)}
+      ${nt.noteLines != null || nt.noteQty != null ? ` · ${t('printed')} ${nt.noteLines ?? '?'} ${tick(nt.linesOk)} / ${nt.noteQty ?? '?'} ${tick(nt.qtyOk)}` : ' · ' + t('noTotals')}</div>`).join('')}
+    ${multiNote ? `<div class="big">${t('total')} ${t('linesPcs', rec.totals.lines, rec.totals.qty)}</div>` : ''}
+    ${(state.skipped || []).map(f => `<div class="muted">${esc(f())}</div>`).join('')}</div>`);
   // orders + barcodes
   const orderNos = po ? po.orderNos : rec.ordersOnNotes;
-  cards.push(`<div class="card ${!orderNos.length ? 'warn' : rec.orderOk ? 'ok' : 'bad'}"><h3>Kliendi tellimuse nr</h3>
-    ${orderNos.length ? orderNos.map((o, i) => `<div class="big">${esc(o)}</div><div class="orderbc" id="orderBc${i}"></div>`).join('') : '<div class="big">not found</div>'}
-    ${rec.unknownOrders.length ? `<div>Note mentions order ${esc(rec.unknownOrders.join(', '))}, but no PO for it was uploaded.</div>` : ''}</div>`);
+  cards.push(`<div class="card ${!orderNos.length ? 'warn' : rec.orderOk ? 'ok' : 'bad'}"><h3>${t('orderCard')}</h3>
+    ${orderNos.length ? orderNos.map((o, i) => `<div class="big">${esc(o)}</div><div class="orderbc" id="orderBc${i}"></div>`).join('') : `<div class="big">${t('notFound')}</div>`}
+    ${rec.unknownOrders.length ? `<div>${esc(t('unknownOrders', rec.unknownOrders.join(', ')))}</div>` : ''}
+    ${rec.misreadOrders?.length ? `<div class="muted">${esc(t('misreadOrders', rec.misreadOrders.join(', ')))}</div>` : ''}</div>`);
   const badEan = rec.items.filter(i => i.ean && !eanValid(i.ean)).length;
   const noEan = rec.items.filter(i => !i.ean).length;
-  cards.push(`<div class="card ${badEan ? 'bad' : noEan ? 'warn' : 'ok'}"><h3>EAN check digits</h3><div class="big">${badEan ? badEan + ' invalid' : 'All valid'}</div>${noEan ? noEan + ' line(s) without EAN' : ''}</div>`);
+  cards.push(`<div class="card ${badEan ? 'bad' : noEan ? 'warn' : 'ok'}"><h3>${t('eanCard')}</h3><div class="big">${badEan ? t('invalid', badEan) : t('allValid')}</div>${noEan ? t('noEan', noEan) : ''}</div>`);
   if (po) {
     for (const o of rec.perOrder) {
-      cards.push(`<div class="card ${o.matches ? 'ok' : 'bad'}"><h3>Compared with order ${esc(o.orderNo)}</h3>
-        <div class="big">${o.matches ? 'Matches the order' : 'Does not match'}</div>
-        Ordered ${o.lines} lines / ${o.qty} pcs · delivered ${o.deliveredLines} / ${o.deliveredQty} · missing ${o.missing} lines (${o.missingQty} pcs) · short ${o.short} lines (${o.shortQty} pcs)${o.over ? ` · over ${o.over}` : ''}</div>`);
+      cards.push(`<div class="card ${o.matches ? 'ok' : 'bad'}"><h3>${esc(t('compared', o.orderNo))}</h3>
+        <div class="big">${t(o.matches ? 'matches' : 'noMatch')}</div>
+        ${t('orderStats', o)}</div>`);
     }
     const extra = rec.items.filter(i => !i.po).length;
-    if (extra) cards.push(`<div class="card bad"><h3>Not on any order</h3><div class="big">${extra} line(s)</div>See the list below</div>`);
+    if (extra) cards.push(`<div class="card bad"><h3>${t('notOnAny')}</h3><div class="big">${t('nLines', extra)}</div>${t('seeBelow')}</div>`);
   } else {
-    cards.push(`<div class="card warn"><h3>Order</h3><div class="big">No PO uploaded</div>Add the order PDF(s) to compare.</div>`);
+    cards.push(`<div class="card warn"><h3>${t('orderTitle')}</h3><div class="big">${t('noPO')}</div>${t('addPO')}</div>`);
   }
   if (rec.unitDiff) {
     const pairs = [...new Set(rec.items.filter(i => i.unitDiff).map(i => `${i.unit} vs ${i.po.unit}`))].join(', ');
-    cards.push(`<div class="card warn"><h3>Units differ from the order</h3><div class="big">${rec.unitDiff} line(s)</div>Note vs order: ${esc(pairs)}. Quantities are compared as written; check pack sizes.</div>`);
+    cards.push(`<div class="card warn"><h3>${t('unitsCard')}</h3><div class="big">${t('nLines', rec.unitDiff)}</div>${esc(t('unitsText', pairs))}</div>`);
   }
   const nCheck = rec.items.filter(i => i.check).length;
-  cards.push(`<div class="card ${nCheck ? 'warn' : 'ok'}"><h3>Needs a look</h3><div class="big">${nCheck} line(s)</div>${nCheck ? 'Highlighted yellow below' : 'Nothing flagged'}</div>`);
+  cards.push(`<div class="card ${nCheck ? 'warn' : 'ok'}"><h3>${t('checkCard')}</h3><div class="big">${t('nLines', nCheck)}</div>${t(nCheck ? 'yellowBelow' : 'nothingFlagged')}</div>`);
   $('summary').innerHTML = cards.join('');
   orderNos.forEach((o, i) => $('orderBc' + i).appendChild(barcodeSvg(o, 'CODE128')));
 
   // items table
+  const C = t('col');
   const poOpts = po ? po.lines.map((l, i) => `<option value="${i}">${multiPO ? esc(l.orderNo) + ' · ' : ''}${esc(l.rea)} · ${esc(l.name.slice(0, 40))}</option>`).join('') : '';
   const rows = rec.items.map((it, k) => `
     <tr class="${it.check ? 'check' : ''}" data-k="${k}">
@@ -235,11 +293,11 @@ function render() {
       <td><input class="qty" value="${isNaN(it.qty) ? '' : it.qty}" data-f="qty"></td>
       <td><input class="unit" value="${esc(it.unit || '')}" data-f="unit"></td>
       <td class="bc"></td>
-      ${po ? `<td><select data-f="po"><option value="-1">— not on order —</option>${poOpts}</select></td>${multiPO ? `<td>${esc(it.po?.orderNo)}</td>` : ''}<td class="num">${it.po ? `${it.po.qty} ${esc(it.po.unit || '')}` : ''}</td><td>${esc(it.po?.code)}</td>` : ''}
+      ${po ? `<td><select data-f="po"><option value="-1">${t('notOnOrder')}</option>${poOpts}</select></td>${multiPO ? `<td>${esc(it.po?.orderNo)}</td>` : ''}<td class="num">${it.po ? `${it.po.qty} ${esc(it.po.unit || '')}` : ''}</td><td>${esc(it.po?.code)}</td>` : ''}
       <td>${esc(it.supplierCode || it.po?.supplierCode)}</td>
       <td class="notes">${esc(it.notes.join('; '))}</td>
     </tr>`).join('');
-  $('tblItems').innerHTML = `<thead><tr>${multiNote ? '<th>Saateleht</th>' : ''}<th>Pos</th><th>Nimetus</th><th>EAN</th><th>Kogus</th><th>Ühik</th><th>Triipkood</th>${po ? `<th>PO rida</th>${multiPO ? '<th>Tellimus</th>' : ''}<th>Tellitud</th><th>Meie kood</th>` : ''}<th>Tarnija kood</th><th>Märkused</th></tr></thead><tbody>${rows}</tbody>`;
+  $('tblItems').innerHTML = `<thead><tr>${multiNote ? `<th>${C.note}</th>` : ''}<th>${C.pos}</th><th>${C.name}</th><th>${C.ean}</th><th>${C.qty}</th><th>${C.unit}</th><th>${C.bc}</th>${po ? `<th>${C.rea}</th>${multiPO ? `<th>${C.order}</th>` : ''}<th>${C.ordered}</th><th>${C.our}</th>` : ''}<th>${C.sup}</th><th>${C.notes}</th></tr></thead><tbody>${rows}</tbody>`;
   [...$('tblItems').querySelectorAll('tbody tr')].forEach(tr => {
     const it = rec.items[+tr.dataset.k];
     const sel = tr.querySelector('select'); if (sel) sel.value = String(it.poIdx ?? -1);
@@ -250,17 +308,17 @@ function render() {
   // lists
   const L = [];
   const oc = multiPO ? [l => l.orderNo] : [];
-  const oh = multiPO ? ['Tellimus'] : [];
+  const oh = multiPO ? [C.order] : [];
   const row = (l, q) => [...oc.map(f => f(l)), l.rea, l.name, l.ean, `${q} ${l.unit || ''}`.trim(), l.code, l.supplierCode];
-  const head = q => [...oh, 'PO rida', 'Nimetus', 'EAN', q, 'Meie kood', 'Tarnija kood'];
-  if (po && rec.missing.length) L.push(listTable(`Ordered but NOT on ${multiNote ? 'these delivery notes' : 'this delivery note'} (${rec.missing.length} lines, ${rec.missingQty} pcs)`, rec.missing.map(l => row(l, l.qty)), head('Tellitud')));
-  if (po && rec.short.length) L.push(listTable(`Short-shipped (${rec.short.length} lines, ${rec.shortQty} pcs missing)`, rec.short.map(l => row(l, `${l.qty} → ${l.delivered}`)), head('Tellitud → tarnitud')));
-  if (po && rec.over.length) L.push(listTable(`Delivered more than ordered (${rec.over.length} lines)`, rec.over.map(l => row(l, `${l.qty} → ${l.delivered}`)), head('Tellitud → tarnitud')));
+  const head = q => [...oh, C.rea, C.name, C.ean, q, C.our, C.sup];
+  if (po && rec.missing.length) L.push(listTable(t('missingList', multiNote, rec.missing.length, rec.missingQty), rec.missing.map(l => row(l, l.qty)), head(C.ordered)));
+  if (po && rec.short.length) L.push(listTable(t('shortList', rec.short.length, rec.shortQty), rec.short.map(l => row(l, `${l.qty} → ${l.delivered}`)), head(C.orderedDelivered)));
+  if (po && rec.over.length) L.push(listTable(t('overList', rec.over.length), rec.over.map(l => row(l, `${l.qty} → ${l.delivered}`)), head(C.orderedDelivered)));
   const extra = rec.items.filter(i => !i.po);
-  if (po && extra.length) L.push(listTable(`On the note but NOT on ${multiPO ? 'any order' : 'the order'} (${extra.length} lines)`, extra.map(i => [...(multiNote ? [rec.noteTotals[i.noteIdx].noteNo] : []), i.pos, i.name, i.ean, `${i.qty} ${i.unit || ''}`.trim(), i.supplierCode]), [...(multiNote ? ['Saateleht'] : []), 'Pos', 'Nimetus', 'EAN', 'Kogus', 'Tarnija kood']));
+  if (po && extra.length) L.push(listTable(t('extraList', multiPO, extra.length), extra.map(i => [...(multiNote ? [rec.noteTotals[i.noteIdx].noteNo] : []), i.pos, i.name, i.ean, `${i.qty} ${i.unit || ''}`.trim(), i.supplierCode]), [...(multiNote ? [C.note] : []), C.pos, C.name, C.ean, C.qty, C.sup]));
   $('lists').innerHTML = L.join('');
 
-  $('raw').innerHTML = state.pagesText.map((t, i) => `<h4>${esc(state.labels?.[i] || 'Page ' + (i + 1))}</h4><pre>${esc(t)}</pre>`).join('');
+  $('raw').innerHTML = state.pagesText.map((tx, i) => `<h4>${esc(state.labels?.[i] || t('page') + ' ' + (i + 1))}</h4><pre>${esc(tx)}</pre>`).join('');
 }
 
 function listTable(title, rows, head) {
@@ -288,7 +346,7 @@ $('tblItems').addEventListener('change', e => {
 
 // ------------------------------------------------------------------ export
 $('btnXlsx').onclick = async () => {
-  const btn = $('btnXlsx'); btn.disabled = true; const old = btn.textContent; btn.textContent = 'Building…';
+  const btn = $('btnXlsx'); btn.disabled = true; const old = btn.textContent; btn.textContent = t('building');
   try {
     const buf = await buildWorkbook({ po: state.po, note: state.note, rec: state.rec });
     const nos = state.rec.noteTotals.map(t => t.noteNo).filter(Boolean);
@@ -297,7 +355,7 @@ $('btnXlsx').onclick = async () => {
     a.href = URL.createObjectURL(new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
     a.download = name; document.body.appendChild(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(a.href), 5000);
-  } catch (e) { console.error(e); alertBox('Excel export failed: ' + e.message); }
-  finally { btn.disabled = false; btn.textContent = old; }
+  } catch (e) { console.error(e); alertBox(t('xlsxFailed') + e.message); }
+  finally { btn.disabled = false; btn.textContent = t('xlsx'); }
 };
 $('btnPrint').onclick = () => window.print();

@@ -27,9 +27,17 @@ compared with all uploaded orders. An article on several orders is booked to the
 first, then to the order that still has quantity open. The order PDF is optional.
 Yellow lines need a human look. Quantities, EANs and the linked order line can be edited on screen before exporting.
 
+Long scans are handled too: pages printed sideways are turned automatically, and when a bundle holds both
+invoice pages and a packing list, the invoice pages are skipped (and exact repeat pages are left out).
+On packing lists the "packages × per package" figure is used to catch misread quantities.
+
+The interface is in English or Estonian (flags at the top right; the choice is remembered in the browser).
+The Excel file and the line notes are always in Estonian.
+
 ## Files
 - `core.js` – order parsing, note parsing, reconciliation (pure functions)
 - `preprocess.js` – removes table lines from the scan before OCR
 - `xlsx.js` – Excel export
+- `i18n.js` – interface texts (English, Estonian)
 - `app.js`, `index.html`, `style.css` – UI
 - `lib/` – vendored libraries and OCR language data

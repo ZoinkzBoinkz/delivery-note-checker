@@ -69,3 +69,42 @@ export function cleanForOcr(img, { threshold = 170 } = {}) {
   }
   return img;
 }
+
+// Is the page turned sideways? Smear dark pixels across small gaps: along a text line the
+// letters merge into long word-runs, across lines they stay short (line height). On a sideways
+// page it is the other way round. Call after cleanForOcr (table rules removed).
+export function looksSideways(img) {
+  const { data, width: w, height: h } = img;
+  const scale = Math.max(w, h) / 3508;              // 1.0 at 300 dpi A4
+  const gap = Math.max(3, Math.round(14 * scale)), sample = Math.max(1, Math.round(3 * scale));
+  const dark = (x, y) => data[(y * w + x) * 4] < 128;
+  const meanRun = (n, len, at) => {
+    let total = 0, count = 0;
+    for (let i = 0; i < n; i += sample) {
+      let start = -1, last = -1;
+      for (let j = 0; j < len; j++) {
+        if (dark(...at(i, j))) { if (start < 0) start = j; last = j; }
+        else if (start >= 0 && j - last > gap) { const L = last - start + 1; if (L > 2 * scale) { total += L * L; count += L; } start = -1; }
+      }
+      if (start >= 0) { const L = last - start + 1; total += L * L; count += L; }
+    }
+    return count ? total / count : 0;                 // length-weighted mean run
+  };
+  const H = meanRun(h, w, (i, j) => [j, i]);
+  const V = meanRun(w, h, (i, j) => [i, j]);
+  return { sideways: V > H * 1.3, rowScore: H, colScore: V };
+}
+
+// Rotate RGBA image data by 90 (clockwise), 180 or 270 degrees. Returns a new ImageData-like object.
+export function rotateImage(img, deg) {
+  const { data, width: w, height: h } = img;
+  const sw = deg === 180 ? w : h, sh = deg === 180 ? h : w;
+  const out = new Uint8ClampedArray(sw * sh * 4);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    let nx, ny;
+    if (deg === 90) { nx = h - 1 - y; ny = x; } else if (deg === 270) { nx = y; ny = w - 1 - x; } else { nx = w - 1 - x; ny = h - 1 - y; }
+    const s = (y * w + x) * 4, t = (ny * sw + nx) * 4;
+    out[t] = data[s]; out[t + 1] = data[s + 1]; out[t + 2] = data[s + 2]; out[t + 3] = 255;
+  }
+  return { data: out, width: sw, height: sh };
+}
