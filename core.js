@@ -181,7 +181,7 @@ export function parseNote(pagesText, po) {
   if (tq) meta.totals.qty = parseNum(tq[1].trim().split(/\s+/)[0]);
 
   const items = [];
-  let cur = null;
+  let cur = null, pendingLine = null;
   const lines = text.split('\n');
   for (let li = 0; li < lines.length; li++) {
     const line = lines[li].replace(/\s+$/, '');
@@ -200,6 +200,12 @@ export function parseNote(pagesText, po) {
       }
     }
     if (!anchors.length) {
+      // a "pos  code  name  qty unit" line whose EAN is on the next line (no PO to recognise the code)
+      const pm = line.match(/^\s*(\d{2,6})\s+(\S+)\s+(.*)$/);
+      if (pm) {
+        const q0 = extractQty(line);
+        if (!isNaN(q0.qty)) { pendingLine = { li, line, q: q0 }; if (cur) cur.closed = true; continue; }
+      }
       // continuation of the previous item's name?
       if (cur && !cur.closed) {
         const seg = line.trim().split(/\s{3,}/)[0];
@@ -231,6 +237,18 @@ export function parseNote(pagesText, po) {
       cur.lineNo = li;
       continue;
     }
+    if (isNaN(q.qty) && poIdx < 0 && eanA && pendingLine && li - pendingLine.li <= 2 && eanValid(eanA.ean)) {
+      // EAN-only line right under a "pos code name qty unit" line: they are one item
+      const pl = pendingLine.line, pq = pendingLine.q; pendingLine = null;
+      const nm = pl.slice(0, pq.cut >= 0 ? pq.cut : pl.length).replace(/^\s*\d{2,6}\s+\S+\s+/, '')
+        .split(/\s{2,}/).filter(x => !isGarbage(x)).join(' ').replace(/\s+/g, ' ').trim();
+      const code = (pl.match(/^\s*\d{2,6}\s+(\S+)/) || [])[1] || '';
+      cur = { lineNo: li, raw: pl.trim() + ' / ' + line.trim(), name: nm, nameExtra: [], ean: eanA.ean, eanFixedFrom: '',
+        eanValid: true, supplierCode: /\d/.test(code) ? code : '', qty: pq.qty, qtyRaw: pq.raw, poIdx: -1, matchBy: '', closed: true };
+      items.push(cur);
+      continue;
+    }
+    pendingLine = null;
     if (isNaN(q.qty) && poIdx < 0) {
       // an EAN-looking number with no quantity and no PO match: not an item line (e.g. "Pakkide nr")
       if (cur) cur.closed = true;
@@ -259,6 +277,17 @@ export function parseNote(pagesText, po) {
     }
     delete it.nameExtra; delete it.closed;
   }
+  // Handwritten ticks after quantities ("1 +", "2 4") make OCR read "14", "27"...
+  // If many lines show marks after the number, treat the note as ticked.
+  const afterNum = it => (it.qtyRaw || '').trim().split(/\s+/).filter(t => !UNIT_RE.test(t.replace(/[,:;.]$/, ''))).join(' ');
+  const marked = items.filter(it => /^\d+(?:[.,]\d+)?(?!\d)\s*\S/.test(afterNum(it))).length;
+  const tickMode = items.length >= 3 && marked / items.length >= 0.3;
+  meta.handTicks = tickMode;
+  if (tickMode) for (const it of items) {
+    const tok = (it.qtyRaw || '').trim().split(/\s+/)[0];
+    const m = tok.match(/^(\d)([47+fF]\S*)$/);
+    if (m) it.tickGuess = +m[1];
+  }
   return { meta, items };
 }
 
@@ -274,10 +303,10 @@ function extractQty(after) {
     const nx = toks[ui + 1];
     if (nx && lead(nx.s)) {
       const rest = toks.slice(ui + 1).map(t => t.s).join(' ');
-      return { qty: parseNum(lead(nx.s)), raw: rest, cut: toks[ui].i };
+      return { qty: parseNum(lead(nx.s)), raw: rest, cut: toks[ui].i, unit: toks[ui].s };
     }
     const pv = toks[ui - 1];
-    if (pv && /^\d+(?:[.,]\d+)?$/.test(pv.s)) return { qty: parseNum(pv.s), raw: pv.s + ' ' + toks[ui].s, cut: pv.i };
+    if (pv && /^\d+(?:[.,]\d+)?$/.test(pv.s)) return { qty: parseNum(pv.s), raw: pv.s + ' ' + toks[ui].s, cut: pv.i, unit: toks[ui].s };
   }
   for (let k = toks.length - 1; k >= 0; k--) {
     const s = toks[k].s;
@@ -352,6 +381,10 @@ export function reconcile(note, po, links = {}) {
           it.qtyOcr = it.qty; it.qty = pl.qty; it.check = true;
         }
       }
+    }
+    if (!pl && !it.qtyManual && it.tickGuess != null && it.tickGuess !== it.qty) {
+      it.notes.push(`OCR luges kogust "${it.qtyRaw}" (käsitsi linnuke?), eeldatud ${it.tickGuess} – KONTROLLI`);
+      it.qtyOcr = it.qty; it.qty = it.tickGuess; it.check = true;
     }
     if (isNaN(it.qty)) { it.notes.push('Kogus loetamatu – KONTROLLI'); it.check = true; }
     if (it.eanFixedFrom) it.notes.push(`EAN parandatud (OCR: ${it.eanFixedFrom})`);

@@ -63,6 +63,7 @@ export async function buildWorkbook({ po, note, rec }) {
     ws.addImage(id, { tl: { col: 1, row: 3 }, ext: { width: 2476080 * PX_PER_EMU, height: 523440 * PX_PER_EMU }, editAs: 'oneCell' });
   }
   const header = ['Pos', 'Nimetus', 'EAN', 'Kogus', 'Triipkood', 'PO rida', 'Meie kood', 'Tarnija kood', 'Tellitud', 'Märkused'];
+  if (!po) { header[5] = header[6] = header[8] = ''; ws.getColumn(6).hidden = true; ws.getColumn(7).hidden = true; ws.getColumn(9).hidden = true; }
   const hr = ws.getRow(6);
   hr.values = header; hr.height = 21.75;
   hr.eachCell(c => {
