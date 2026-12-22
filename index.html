@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="et">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GR Document checker</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+<script src="lib/exceljs.min.js"></script>
+<script src="lib/JsBarcode.all.min.js"></script>
+<script src="lib/tesseract/tesseract.min.js"></script>
+</head>
+<body>
+<header>
+  <div class="langs" role="group" aria-label="Language / Keel">
+    <button type="button" class="lang" data-lang="en" title="English"><svg viewBox="0 0 60 30" width="30" height="15" aria-hidden="true"><clipPath id="ukS"><path d="M0,0v30h60V0z"/></clipPath><clipPath id="ukT"><path d="M30,15h30v15zv15H0zH0V0zV0h30z"/></clipPath><g clip-path="url(#ukS)"><path d="M0,0v30h60V0z" fill="#012169"/><path d="M0,0 60,30M60,0 0,30" stroke="#fff" stroke-width="6"/><path d="M0,0 60,30M60,0 0,30" clip-path="url(#ukT)" stroke="#C8102E" stroke-width="4"/><path d="M30,0v30M0,15h60" stroke="#fff" stroke-width="10"/><path d="M30,0v30M0,15h60" stroke="#C8102E" stroke-width="6"/></g></svg></button>
+    <button type="button" class="lang" data-lang="et" title="Eesti"><svg viewBox="0 0 33 21" width="30" height="19" aria-hidden="true"><rect width="33" height="7" fill="#0072CE"/><rect y="7" width="33" height="7" fill="#000"/><rect y="14" width="33" height="7" fill="#fff"/><rect width="33" height="21" fill="none" stroke="#bbb" stroke-width="0.6"/></svg></button>
+  </div>
+  <div class="hdrbtns">
+    <button type="button" id="btnSaved" class="hdrbtn" data-i18n-title="savedTitle"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M3 3h14l4 4v14H3zm3 2v5h10V5zm6 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z"/></svg></button>
+    <a class="hdrbtn helpbtn" href="help.html" target="_blank" rel="noopener" data-i18n-title="helpLink">?</a>
+  </div>
+  <h1 data-i18n="title">GR Document checker</h1>
+  <p class="sub" data-i18n="sub"></p>
+</header>
+
+<main>
+  <section class="inputs">
+    <label class="drop" id="dropNote">
+      <input type="file" id="fileNote" accept=".pdf,image/*" multiple hidden>
+      <strong data-i18n="noteTitle"></strong>
+      <em id="nameNote"></em>
+      <button type="button" id="clearNote" class="clearbox" data-i18n="clearBox" hidden></button>
+    </label>
+    <label class="drop" id="dropPO">
+      <input type="file" id="filePO" accept=".pdf" multiple hidden>
+      <strong data-i18n="poTitle"></strong>
+      <em id="namePO"></em>
+      <button type="button" id="clearPO" class="clearbox" data-i18n="clearBox" hidden></button>
+    </label>
+    <label class="drop" id="dropInv">
+      <input type="file" id="fileInv" accept=".pdf,image/*" multiple hidden>
+      <strong data-i18n="invTitle"></strong>
+      <em id="nameInv"></em>
+      <button type="button" id="clearInv" class="clearbox" data-i18n="clearBox" hidden></button>
+    </label>
+    <label class="drop" id="dropGR">
+      <input type="file" id="fileGR" accept=".xlsx,.csv,.txt" multiple hidden>
+      <strong data-i18n="grTitle"></strong>
+      <em id="nameGR"></em>
+      <button type="button" id="clearGR" class="clearbox" data-i18n="clearBox" hidden></button>
+    </label>
+    <div class="go">
+      <button id="btnRun" disabled data-i18n="run"></button>
+      <button id="btnReset" class="ghost" data-i18n="clear"></button>
+    </div>
+  </section>
+
+  <section id="progress" hidden>
+    <div class="bar"><div id="barFill"></div></div>
+    <p id="status"></p>
+  </section>
+
+  <section id="results" hidden>
+    <div class="actions">
+      <button id="btnXlsx" data-i18n="xlsx"></button>
+      <button id="btnPrint" class="ghost" data-i18n="print"></button>
+      <button id="btnPdf" class="ghost" data-i18n="pdf" hidden></button>
+      <span id="saveInfo"></span>
+    </div>
+    <div id="summary"></div>
+    <div class="toolbar">
+      <input type="search" id="search" data-i18n-ph="searchPh" autocomplete="off">
+      <span id="searchInfo"></span>
+      <label class="toggle"><input type="checkbox" id="showBc"> <span data-i18n="showBc"></span></label>
+      <label class="toggle"><input type="checkbox" id="onlyProblems"> <span data-i18n="onlyProblems"></span></label>
+      <label id="relToggle" class="toggle" hidden><input type="checkbox" id="onlyRel"> <span data-i18n="onlyRel"></span></label>
+    </div>
+    <details id="invoiceBox" class="sec" data-sec="docs" hidden>
+      <summary><h2><span data-i18n="invOverview"></span> <span class="count" id="cntInv"></span></h2><small data-i18n="invOverviewHint"></small></summary>
+      <div class="tablewrap"><table id="tblInv"></table></div>
+    </details>
+    <details id="grBox" class="sec" data-sec="gr" hidden>
+      <summary><h2><span data-i18n="grOverview"></span> <span class="count" id="cntGR"></span></h2><small data-i18n="grOverviewHint"></small></summary>
+      <div class="tablewrap"><table id="tblGR"></table></div>
+    </details>
+
+    <details id="linesBox" class="sec" data-sec="lines">
+      <summary><h2><span data-i18n="linesTitle"></span> <span class="count" id="cntLines"></span></h2><small data-i18n="linesHint"></small></summary>
+      <div class="tablewrap" id="itemsWrap"><table id="tblItems"></table></div>
+    </details>
+    <div id="lists"></div>
+    <details id="rawBox" class="sec" data-sec="raw">
+      <summary data-i18n="rawTitle"></summary>
+      <div id="raw"></div>
+    </details>
+  </section>
+</main>
+<footer><span data-i18n="footer"></span> · v0.2</footer>
+<dialog id="scanDlg" class="dlg wide">
+  <div class="dlghead"><div><b id="scanTitle"></b><br><small id="scanPageLabel"></small></div>
+    <div><button type="button" id="scanWhole" class="ghost"></button> <button type="button" id="scanClose" data-i18n="close"></button></div></div>
+  <p id="scanMsg"></p>
+  <div id="scanBox"><canvas id="scanCanvas"></canvas></div>
+</dialog>
+<dialog id="savedDlg" class="dlg">
+  <div class="dlghead"><h2 data-i18n="savedTitle"></h2><div><button type="button" id="svDelAll" class="ghost danger" data-i18n="svDeleteAll"></button> <button type="button" id="svClose" data-i18n="close"></button></div></div>
+  <div class="svtools"><button type="button" id="svBackup" class="ghost" data-i18n="svBackup"></button> <button type="button" id="svRestore" class="ghost" data-i18n="svRestore"></button>
+    <input type="file" id="svFile" accept=".json,application/json" hidden> <span id="svMsg"></span></div>
+  <p class="hint" data-i18n="savedHint"></p>
+  <p class="warnbox" data-i18n="savedWarn"></p>
+  <div id="savedList"></div>
+</dialog>
+<dialog id="confirmDlg" class="dlg small">
+  <form method="dialog">
+    <p id="confirmMsg"></p>
+    <div class="dlgbtns"><button value="no" class="ghost" data-i18n="cancel"></button> <button value="yes" class="danger" data-i18n="svDelete"></button></div>
+  </form>
+</dialog>
+<script type="module" src="app.js"></script>
+</body>
+</html>
