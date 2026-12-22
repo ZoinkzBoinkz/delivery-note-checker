@@ -12,7 +12,7 @@ No CDNs, no external requests.
 Checks are saved automatically in the browser's own storage (IndexedDB) on this computer, with
 corrections, ticks and notes; the floppy disk button lists them to open or delete. Clicking a
 delivery note line shows that spot on the scanned page, and the scan can be downloaded as a
-searchable PDF (page images with the OCR text as an invisible layer). `help.html` explains every
+searchable PDF (page images with the OCR text as an invisible layer). The ? button explains every
 box and button.
 
 ## Hosting on GitHub Pages
@@ -56,6 +56,5 @@ The Excel file and the line notes are always in Estonian.
 - `i18n.js` – interface texts (English, Estonian)
 - `store.js` – saved checks (IndexedDB, this computer only)
 - `pdfout.js` – searchable PDF of the scan
-- `help.html`, `help.js` – how-to page
 - `app.js`, `index.html`, `style.css` – UI
 - `lib/` – vendored libraries and OCR language data

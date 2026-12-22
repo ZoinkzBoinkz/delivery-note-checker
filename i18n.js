@@ -18,7 +18,7 @@ const T = {
     markChecked: 'Mark as checked', ckNotePh: 'note…',
     showScan: 'Show on the scan', scanPage: 'Whole page', scanLine: 'Just the line', scanNotFound: 'The line could not be found on the page; showing the whole page.',
     pdf: 'Searchable PDF of the scan', pdfFailed: 'Could not make the PDF: ',
-    helpLink: 'How to use (opens in a new tab)', helpTitle: 'How to use', backToApp: '← Back to the checker',
+    helpTitle: 'How to use', backToApp: '← Back to the checker',
     help: [
       ['Everything stays on this computer', 'The files you add are read only inside this browser tab. Nothing is uploaded anywhere. Results are saved only in this browser on this computer (see Saved checks).'],
       ['1. Delivery note scan(s)', 'One or more delivery notes: PDFs or photos. Notes are told apart by their number. Can be left empty when only documents or a goods receipt are checked. Sideways pages are turned automatically, and invoice pages are skipped when the same scan has a packing list.'],
@@ -132,7 +132,7 @@ const T = {
     markChecked: 'Märgi kontrollituks', ckNotePh: 'märkus…',
     showScan: 'Näita skaneeringul', scanPage: 'Kogu leht', scanLine: 'Ainult rida', scanNotFound: 'Rida ei leitud lehelt; näitan kogu lehte.',
     pdf: 'Otsitav PDF skaneeringust', pdfFailed: 'PDF-i ei õnnestunud teha: ',
-    helpLink: 'Kasutusjuhend (avaneb uues vahelehes)', helpTitle: 'Kasutusjuhend', backToApp: '← Tagasi kontrolli juurde',
+    helpTitle: 'Kasutusjuhend', backToApp: '← Tagasi kontrolli juurde',
     help: [
       ['Kõik jääb sellesse arvutisse', 'Lisatud faile loetakse ainult selles brauseri vahelehes. Midagi ei laadita kuhugi üles. Tulemused salvestatakse ainult selle arvuti brauserisse (vt Salvestatud kontrollid).'],
       ['1. Saatelehe skaneering(ud)', 'Üks või mitu saatelehte: PDF-id või fotod. Saatelehed eristatakse numbri järgi. Võib jätta tühjaks, kui kontrollid ainult dokumente või vastuvõttu. Külili lehed pööratakse ise ja arve lehed jäetakse vahele, kui samas skaneeringus on pakkeleht.'],

@@ -18,7 +18,7 @@
   </div>
   <div class="hdrbtns">
     <button type="button" id="btnSaved" class="hdrbtn" data-i18n-title="savedTitle"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M3 3h14l4 4v14H3zm3 2v5h10V5zm6 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z"/></svg></button>
-    <a class="hdrbtn helpbtn" href="help.html" target="_blank" rel="noopener" data-i18n-title="helpLink">?</a>
+    <button type="button" id="btnHelp" class="hdrbtn helpbtn" data-i18n-title="helpTitle">?</button>
   </div>
   <h1 data-i18n="title">GR Document checker</h1>
   <p class="sub" data-i18n="sub"></p>
@@ -102,6 +102,10 @@
     <div><button type="button" id="scanWhole" class="ghost"></button> <button type="button" id="scanClose" data-i18n="close"></button></div></div>
   <p id="scanMsg"></p>
   <div id="scanBox"><canvas id="scanCanvas"></canvas></div>
+</dialog>
+<dialog id="helpDlg" class="dlg">
+  <div class="dlghead"><h2 data-i18n="helpTitle"></h2><button type="button" id="helpClose" data-i18n="close"></button></div>
+  <div id="helpBody"></div>
 </dialog>
 <dialog id="savedDlg" class="dlg">
   <div class="dlghead"><h2 data-i18n="savedTitle"></h2><div><button type="button" id="svDelAll" class="ghost danger" data-i18n="svDeleteAll"></button> <button type="button" id="svClose" data-i18n="close"></button></div></div>

@@ -71,6 +71,7 @@ function progress(frac, text) {
 // ------------------------------------------------------------------ language
 function switchLang(l) {
   setLang(l); applyStatic(); showNames();
+  if ($('helpDlg').open) renderHelp();
   if (state.statusText && !$('progress').hidden) $('status').textContent = state.statusText();
   if (state.note && !$('results').hidden) render();
 }
@@ -836,6 +837,11 @@ function confirmBox(msg) {
     dlg.showModal();
   });
 }
+// how-to popup, in the chosen language
+function renderHelp() { $('helpBody').innerHTML = t('help').map(([h, p]) => `<section class="helpitem"><h3>${esc(h)}</h3><p>${esc(p)}</p></section>`).join(''); }
+$('btnHelp').onclick = () => { renderHelp(); $('helpDlg').showModal(); $('helpBody').scrollTop = 0; };
+$('helpClose').onclick = () => $('helpDlg').close();
+$('helpDlg').addEventListener('click', e => { if (e.target === $('helpDlg')) $('helpDlg').close(); });
 $('btnSaved').onclick = () => { $('svMsg').textContent = ''; showSaved(); };
 // backup file of all saved checks, and loading one back (on this or another computer)
 $('svBackup').onclick = async () => {

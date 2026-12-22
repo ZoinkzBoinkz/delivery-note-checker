@@ -156,3 +156,6 @@ td.ck .cknote[hidden] { display: none; }
 button:disabled.danger { opacity: .45; cursor: default; }
 .svtools { margin: 0 0 12px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; } #svMsg { color: #2e6b3a; font-size: 13px; }
 .linkbtn { border: none; background: none; padding: 0 4px; cursor: pointer; color: #1f4e78; font-size: 15px; } .svinput { width: 100%; padding: 5px 8px; font: inherit; border: 1px solid #1f4e78; border-radius: 6px; }
+#helpBody { max-height: 70vh; overflow: auto; padding-right: 4px; }
+#helpBody .helpitem { background: #f5f7fa; }
+#helpBody .helpitem h3 { font-size: 15px; margin: 0 0 4px; color: #1f4e78; }
