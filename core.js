@@ -97,6 +97,15 @@ export function combineNotes(notes) {
   };
 }
 
+// The diameter sign Ø is often read as 2, @, £, © or ®: "disc 2 60 x 40 mm", "hole saw @ 35mm".
+// Only a lone sign right before a size ("60 x 40", "35mm") is changed; a 2 needs a word or a fraction before it.
+export function fixDiameter(name) {
+  const size = String.raw`(?=\s?\d{1,3}(?:[.,]\d+)?\s?(?:mm\b|MM\b|[xX×]\s?\d))`;
+  return String(name)
+    .replace(new RegExp(String.raw`(^|\s)[@£©®§]` + size, 'g'), '$1Ø')
+    .replace(new RegExp(String.raw`((?:\p{L}{2,}[.,"”]?|\d\/\d)\s)2(?=\s\d{1,3}(?:[.,]\d+)?\s?(?:mm\b|MM\b|[xX×]\s?\d))`, 'gu'), '$1Ø');
+}
+
 // Quick look at a page's text: which delivery note number is printed on it?
 export function noteNumberOf(text) {
   const m = text.match(/Saateleh(?:t|e)?\s*(?:nr\.?)?\s*[:.]?\s*([A-Z]?\d{5,12})/i);
@@ -333,6 +342,7 @@ export function parseNote(pagesText, po) {
   // Note lines without codes: try to place lines that look like "name ... unit qty"
   for (const it of items) {
     it.name = [it.name, ...it.nameExtra].filter(Boolean).join(' ').replace(/×/g, 'x').replace(/\s+/g, ' ').trim();
+    it.name = fixDiameter(it.name);
     if (it.ean) it.eanValid = eanValid(it.ean);
     if (!it.supplierCode && it.poIdx >= 0) {
       // pick a supplier-code-like token from the raw line
@@ -563,6 +573,7 @@ export function reconcile(note, po, links = {}) {
     if (it.ean && !eanValid(it.ean)) { it.notes.push('EAN kontrollnumber vale – KONTROLLI'); it.check = true; }
     if (!pl && po) { it.notes.unshift('Ei ole tellimusel'); it.check = true; }
     if (pl && !it.qtyManual && !isNaN(it.qty) && it.qty !== pl.qty && digitConfusion(it.qty, pl.qty)) {
+      it.confOnly = !it.check;
       it.notes.push(`Kogus ${it.qty} vs tellitud ${pl.qty}: võib olla OCR viga – KONTROLLI`); it.check = true;
     }
   }
@@ -580,7 +591,7 @@ export function reconcile(note, po, links = {}) {
     for (const it of items) if (it.po) {
       const got = perPo.get(it.poIdx);
       if (got < it.po.qty) it.notes.push(`Tellitud ${it.po.qty}, tarnitud ${got}`);
-      if (got > it.po.qty) { it.notes.push(`Ületarne: tellitud ${it.po.qty}`); it.check = true; }
+      if (got > it.po.qty) { it.notes.push(`Ületarne: tellitud ${it.po.qty}`); it.check = true; it.confOnly = false; }
     }
   }
   const qsum = arr => arr.reduce((s, it) => s + (isNaN(it.qty) ? 0 : it.qty), 0);
@@ -594,6 +605,11 @@ export function reconcile(note, po, links = {}) {
       orderNos: m.orderNosOnNote || [],
     };
   });
+  // a quantity that only looked like a misread digit (5 vs 6) is fine when the note's printed total agrees
+  for (const it of items) if (it.confOnly && noteTotals[it.noteIdx || 0]?.qtyOk === true) {
+    it.check = false;
+    it.notes = it.notes.filter(n => !/võib olla OCR viga/.test(n));
+  }
   const sumQty = qsum(items);
   const anyT = noteTotals.filter(t => t.noteLines != null || t.noteQty != null);
   const totals = {
