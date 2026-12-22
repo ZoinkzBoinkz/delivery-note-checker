@@ -108,7 +108,9 @@ export function fixDiameter(name) {
 
 // Quick look at a page's text: which delivery note number is printed on it?
 export function noteNumberOf(text) {
-  const m = text.match(/Saateleh(?:t|e)?\s*(?:nr\.?)?\s*[:.]?\s*([A-Z]?\d{5,12})/i);
+  const m = text.match(/Saateleh(?:t|e)?\s*(?:nr\.?)?\s*[:.]?\s*([A-Z]?\d{5,12})/i)
+    // English / German / Finnish headings: "Delivery : 12345678 / date", "Delivery note no. 123456", "Lieferschein-Nr. 123456", "Lähete 123456"
+    || text.match(/\b(?:Delivery(?:\s+note)?|Lieferschein|L[äa]hete|L[äa]hetysluettelo)(?:\s*-?\s*(?:no|nr|number|nummer)\.?)?\s*[:.#]?\s*(\d{6,12})\b/i);
   return m ? m[1] : '';
 }
 
@@ -204,6 +206,7 @@ function isGarbage(seg) {
   return good / ns.length < 0.6 || /[—_=“”«»$€]{2,}/.test(t) || /—/.test(t);
 }
 
+const NOISE_RE = /pieces are packed|mixed carton|^\s*(?:Advice for the delivery|Remarks?\s*:|Bemerkung)|^\s*(?:FSC\b|PEFC\b|TUEV|T[ÜU]V\b|Batch\b|Charge\b|Lot\b|Erä\b|Partii\b)|\bCOC-\d/i;
 const HEADER_RE = /(Saateleht|Lehek|Kuupäev|Nimetus|Tellimisnr|EAN kood|Mõõtühik|Kogus|Ribakood|Artikkel|Tootekood|Kirjeldus|Pakkide|kokku|KMKR|Reg\.|Pakendi|Telefon|Pank\b|Bank\s*:|IBAN|Saaja|Saatja|aadress|TELLIMUS|Märkused|Kliendi)/i;
 
 const COMPANY_RE = /\b(OÜ|OU|UÜ|AS|SIA|GmbH|Ltd|Oy|AB)\b/;
@@ -213,8 +216,8 @@ export function parseNote(pagesText, po) {
   const text = pagesText.join('\n');
   const meta = { noteNo: '', date: '', customerOrderNo: '', supplierOrderNo: '', totals: {} };
   meta.noteNo = noteNumberOf(text);
-  const dm = text.match(/Kuup[äa]ev\W{0,3}\s*(\d{2}\.\d{2}\.\d{4})/i) || text.match(/(\d{2}\.\d{2}\.20\d{2})/);
-  if (dm) meta.date = dm[1];
+  const dm = text.match(/(?:Kuup[äa]ev|Date|Datum|P[äa]iv[äa]m[äa]?[äa]?r[äa]?)\W{0,3}\s*(\d{2}[./]\d{2}[./]20\d{2})/i) || text.match(/(\d{2}\.\d{2}\.20\d{2})/) || text.match(/(\d{2}\/\d{2}\/20\d{2})/);
+  if (dm) meta.date = dm[1].replace(/\//g, '.');
   const orders = [...text.matchAll(/\b(45\d{8})\b/g)].map(m => m[1]);
   const poNos = po ? (po.orderNos || [po.orderNo]) : [];
   meta.customerOrderNo = orders.find(o => poNos.includes(o)) || orders[0] || '';
@@ -233,11 +236,13 @@ export function parseNote(pagesText, po) {
   const pageOfLine = [];
   pagesText.forEach((t, pi) => t.split('\n').forEach(() => pageOfLine.push(pi)));
   for (let li = 0; li < lines.length; li++) {
-    const line = lines[li].replace(/\s+$/, '').replace(/(\d)['"’”‘“`´]+ ?(?=\d)/g, '$1').replace(/\b(\d)['"’”‘“`´]?\/(\d{11})\b/g, '$17$2');
+    const line = lines[li].replace(/\s+$/, '').replace(/(\d{3,}-\d{3,})\s+-(\d{2,})\b/g, '$1-$2').replace(/(\d)['"’”‘“`´]+ ?(?=\d)/g, '$1').replace(/\b(\d)['"’”‘“`´]?\/(\d{11})\b/g, '$17$2');
     if (!line.trim()) { continue; }
     // ---- anchors: EAN tokens and supplier-code tokens
     const anchors = [];
     for (const t of findEanTokens(line)) {
+      // a company's own location number (GLN) in the letterhead or footer is not a product
+      if (/\bG[LIl1|]N\b|\bILN\b/i.test(line.slice(Math.max(0, t.start - 12), t.start))) continue;
       const r = resolveEan(t.digits, idx, po);
       anchors.push({ ...t, kind: 'ean', ...r });
     }
@@ -249,6 +254,8 @@ export function parseNote(pagesText, po) {
       }
     }
     if (!anchors.length) {
+      // packing notes under an item ("6 pieces are packed in a mixed carton", certificates, batch numbers): not an item, not a name
+      if (NOISE_RE.test(line)) continue;
       // a "pos  code  name  qty unit" line whose EAN is on the next line (no PO to recognise the code)
       // or "CODE  name  weight  qty UNIT ..." with the EAN (and maybe an order number) on the lines below
       const pm = line.match(/^\s*(\d{2,6})\s+(\S+)\s+(.*)$/);
@@ -269,7 +276,7 @@ export function parseNote(pagesText, po) {
       }
       // continuation of the previous item's name?
       if (cur && !cur.closed) {
-        const seg = line.trim().split(/\s{3,}/)[0];
+        const seg = line.trim().split(/\s{3,}/)[0].replace(/\s+(?:Length\/m|Width\/mm|L[äa]nge\/m|Breite\/mm)\b.*$/i, '');
         if (!isGarbage(seg) && !HEADER_RE.test(seg) && !COMPANY_RE.test(seg) && seg.length < 60 && !/^\d+$/.test(seg)) {
           cur.nameExtra.push(seg); cur.closed = cur.nameExtra.length >= 2; continue;
         }
@@ -289,10 +296,14 @@ export function parseNote(pagesText, po) {
     // name: text around anchors minus qty/unit/leading position number
     let nameTxt = (line.slice(0, firstStart) + ' ' + after.slice(0, q.cut >= 0 ? q.cut : after.length))
       .replace(/^\s*\d{1,6}[°.]?\s+/, '').replace(/^[\s=—\-_~|‘'“"©>*.,:;]+/, '').replace(/\s{2,}/g, '  ').trim();
-    nameTxt = nameTxt.split(/\s{2,}/).filter(s => !isGarbage(s) && !UNIT_RE.test(s.trim())).join(' ').replace(/\s+/g, ' ').trim();
+    // (a "7 PCE" column, e.g. the ordered quantity next to the delivered one, is not part of the name)
+    const qtyUnitSeg = x => { const mm = x.trim().match(/^\d+(?:[.,]\d+)?\s+(\S+)$/); return !!mm && UNIT_RE.test(mm[1]); };
+    nameTxt = nameTxt.split(/\s{2,}/).filter(s => !isGarbage(s) && !UNIT_RE.test(s.trim()) && !qtyUnitSeg(s)).join(' ').replace(/\s+/g, ' ').trim();
+    if (/^\d{5,10}$/.test(nameTxt)) nameTxt = '';   // a lone article number is not a name
 
     // same PO line as the current open item (e.g. a code line followed by an EAN line) -> merge
-    if (cur && poIdx >= 0 && cur.poIdx === poIdx && li - cur.lineNo <= 2) {
+    // (an "EAN: …" line without a quantity can come after a long description, even on the next page)
+    if (cur && poIdx >= 0 && cur.poIdx === poIdx && (isNaN(q.qty) || li - cur.lineNo <= 2)) {
       if (eanA && !cur.ean) Object.assign(cur, { ean: eanA.ean, eanFixedFrom: eanA.fixed ? eanA.from : '' });
       if (eanA && cur.ean && eanA.ean !== cur.ean && eanA.poIdx === poIdx && !eanA.fixed) cur.ean = eanA.ean;
       if (isNaN(cur.qty) && !isNaN(q.qty)) Object.assign(cur, { qty: q.qty, qtyRaw: q.raw, unit: cleanUnit(q.unit) });
@@ -342,7 +353,7 @@ export function parseNote(pagesText, po) {
   // Note lines without codes: try to place lines that look like "name ... unit qty"
   for (const it of items) {
     it.name = [it.name, ...it.nameExtra].filter(Boolean).join(' ').replace(/×/g, 'x').replace(/\s+/g, ' ').trim();
-    it.name = fixDiameter(it.name);
+    it.name = fixDiameter(it.name).replace(/^[\]\[|{}]+\s*/, '');
     if (it.ean) it.eanValid = eanValid(it.ean);
     if (!it.supplierCode && it.poIdx >= 0) {
       // pick a supplier-code-like token from the raw line
@@ -427,7 +438,8 @@ export function extractQty(after) {
     // ...but only when the unit is not simply followed by the quantity ("tk. 2", "tk 1 +")
     let b = ui - 1; while (b >= 0 && /^[^0-9A-Za-z]+$/.test(toks[b].s)) b--;
     const nAfter = toks.slice(ui + 1).filter(t => /^\d+(?:[.,]\d+)?$/.test(t.s)).length;
-    const afterIsPrice = toks[ui + 1] && /^\d+[.,]\d{2}$/.test(toks[ui + 1].s);
+    // a price ("2,50") or a weight in kg ("0.800") after the unit is not the quantity
+    const afterIsPrice = toks[ui + 1] && (/^\d+[.,]\d{2}$/.test(toks[ui + 1].s) || (/^\d+[.,]\d{3}$/.test(toks[ui + 1].s) && nAfter === 1 && !toks[ui + 2]));
     const bm = b >= 0 ? toks[b].s.match(/^[()\[{“"]*(\d{1,3}[.,]\d{3}|\d{1,5})[)\]}!,.?'"”’]{0,2}$/) : null;
     if (bm) bm[1] = bm[1].replace(/[.,](?=\d{3}$)/, '');
     if (bm && (nAfter >= 2 || afterIsPrice || !toks[ui + 1])) {
@@ -452,7 +464,8 @@ export function extractQty(after) {
   }
   // unit unreadable, but "qty ... colli x content" still adds up (packing lists)
   const nums = toks.map((t, k) => ({ k, n: /^\d{1,5}$/.test(t.s) ? +t.s : NaN })).filter(x => !isNaN(x.n)).slice(-3);
-  if (nums.length === 3 && nums[0].n === nums[1].n * nums[2].n && nums[0].n > 1) {
+  // ("qty  packages  per package": a mixed carton can hold the rest, so the quantity may exceed packages × content)
+  if (nums.length === 3 && nums[0].n >= nums[1].n * nums[2].n && nums[1].n * nums[2].n > 0 && nums[0].n > 1) {
     const k = nums[0].k;
     return { qty: nums[0].n, raw: toks.slice(k).map(t => t.s).join(' '), cut: toks[k].i, unit: '' };
   }
