@@ -828,15 +828,50 @@ async function showSaved() {
   if (!$('savedDlg').open) $('savedDlg').showModal();
 }
 // a yes/no box in the page's language
-function confirmBox(msg) {
+function confirmBox(msg, yesLabel) {
   return new Promise(res => {
     $('confirmMsg').textContent = msg;
+    $('confirmYes').textContent = yesLabel || t('svDelete');
+    $('confirmYes').classList.toggle('danger', !yesLabel);
     const dlg = $('confirmDlg');
     dlg.returnValue = '';
     dlg.onclose = () => res(dlg.returnValue === 'yes');
     dlg.showModal();
   });
 }
+// ------------------------------------------------------------------ check for a newer version
+// The app's own files are fingerprinted as this page loaded them; the button fetches them again past the
+// browser cache and, if anything changed, refreshes the cache and reloads (like Ctrl+F5).
+const APP_FILES = ['index.html', 'app.js', 'core.js', 'preprocess.js', 'xlsx.js', 'i18n.js', 'store.js', 'pdfout.js', 'style.css'];
+async function fingerprint(cache) {
+  const parts = await Promise.all(APP_FILES.map(f => fetch(new URL(f, location.href), { cache }).then(r => { if (!r.ok) throw new Error(f + ' ' + r.status); return r.text(); })));
+  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(parts.join('\u0000')));
+  return [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join('');
+}
+const loadedPrint = fingerprint('force-cache').catch(() => null);
+let toastTimer = null;
+function toast(msg, ms = 4000) {
+  const el = $('toast'); el.textContent = msg; el.hidden = false;
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => { el.hidden = true; }, ms);
+}
+$('btnUpdate').onclick = async () => {
+  const btn = $('btnUpdate'); if (btn.classList.contains('spin')) return;
+  btn.classList.add('spin'); toast(t('updChecking'), 60000);
+  try {
+    const [was, now] = await Promise.all([loadedPrint, fingerprint('no-store')]);
+    if (was && was === now) { toast(t('updNone')); return; }
+    const pending = state.noteFiles.length + state.poFiles.length + state.invFiles.length + state.grFiles.length;
+    const unsavedRun = pending && !state.savedId;
+    if (unsavedRun && !(await confirmBox(t('updConfirm'), t('updReload')))) { toast(t('updLater')); return; }
+    toast(t('updLoading'), 60000);
+    if (state.savedId) await saveNow(false);
+    await Promise.all(APP_FILES.map(f => fetch(new URL(f, location.href), { cache: 'reload' })));
+    location.reload();
+  } catch (e) {
+    console.error(e); toast(t('updFailed'));
+  } finally { btn.classList.remove('spin'); }
+};
+
 // how-to popup, in the chosen language
 function renderHelp() { $('helpBody').innerHTML = t('help').map(([h, p]) => `<section class="helpitem"><h3>${esc(h)}</h3><p>${esc(p)}</p></section>`).join(''); }
 $('btnHelp').onclick = () => { renderHelp(); $('helpDlg').showModal(); $('helpBody').scrollTop = 0; };

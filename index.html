@@ -17,6 +17,7 @@
     <button type="button" class="lang" data-lang="et" title="Eesti"><svg viewBox="0 0 33 21" width="30" height="19" aria-hidden="true"><rect width="33" height="7" fill="#0072CE"/><rect y="7" width="33" height="7" fill="#000"/><rect y="14" width="33" height="7" fill="#fff"/><rect width="33" height="21" fill="none" stroke="#bbb" stroke-width="0.6"/></svg></button>
   </div>
   <div class="hdrbtns">
+    <button type="button" id="btnUpdate" class="hdrbtn" data-i18n-title="updTitle"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M17.65 6.35A7.96 7.96 0 0 0 12 4a8 8 0 1 0 7.75 10h-2.08A6 6 0 1 1 12 6c1.66 0 3.14.69 4.22 1.78L13 11h7V4z"/></svg></button>
     <button type="button" id="btnSaved" class="hdrbtn" data-i18n-title="savedTitle"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M3 3h14l4 4v14H3zm3 2v5h10V5zm6 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z"/></svg></button>
     <button type="button" id="btnHelp" class="hdrbtn helpbtn" data-i18n-title="helpTitle">?</button>
   </div>
@@ -103,6 +104,7 @@
   <p id="scanMsg"></p>
   <div id="scanBox"><canvas id="scanCanvas"></canvas></div>
 </dialog>
+<div id="toast" role="status" hidden></div>
 <dialog id="helpDlg" class="dlg">
   <div class="dlghead"><h2 data-i18n="helpTitle"></h2><button type="button" id="helpClose" data-i18n="close"></button></div>
   <div id="helpBody"></div>
@@ -118,7 +120,7 @@
 <dialog id="confirmDlg" class="dlg small">
   <form method="dialog">
     <p id="confirmMsg"></p>
-    <div class="dlgbtns"><button value="no" class="ghost" data-i18n="cancel"></button> <button value="yes" class="danger" data-i18n="svDelete"></button></div>
+    <div class="dlgbtns"><button value="no" class="ghost" data-i18n="cancel"></button> <button value="yes" id="confirmYes" class="danger"></button></div>
   </form>
 </dialog>
 <script type="module" src="app.js"></script>

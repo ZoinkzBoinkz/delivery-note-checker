@@ -159,3 +159,7 @@ button:disabled.danger { opacity: .45; cursor: default; }
 #helpBody { max-height: 70vh; overflow: auto; padding-right: 4px; }
 #helpBody .helpitem { background: #f5f7fa; }
 #helpBody .helpitem h3 { font-size: 15px; margin: 0 0 4px; color: #1f4e78; }
+#toast { position: fixed; top: 96px; right: 22px; z-index: 50; background: #1d2733; color: #fff; padding: 10px 14px; border-radius: 8px; box-shadow: 0 4px 16px rgba(0,0,0,.25); max-width: 360px; font-size: 13px; }
+#toast[hidden] { display: none; }
+.hdrbtn.spin svg { animation: spin 0.9s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
